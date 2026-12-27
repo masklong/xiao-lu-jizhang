@@ -143,11 +143,11 @@ struct Book: View {
     private func ledger(_ summary: LedgerSummary) -> some View {
         List {
             Section {
-                MonthlyCard(month: $month, summary: summary)
+                MonthlyCard(month: $month, summary: summary, compact: searchFocused)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             }
-            if let plan = store.budgets.first(where: { $0.period == LedgerDate.monthKey(month) && $0.category.isEmpty }) {
+            if !searchFocused, let plan = store.budgets.first(where: { $0.period == LedgerDate.monthKey(month) && $0.category.isEmpty }) {
                 Section {
                     budgetLink(plan, spent: summary.spent)
                         .listRowInsets(EdgeInsets())

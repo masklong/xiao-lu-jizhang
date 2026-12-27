@@ -5,6 +5,7 @@ struct MonthlyCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var month: Date
     let summary: LedgerSummary
+    let compact: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -20,31 +21,34 @@ struct MonthlyCard: View {
                 }
                 .ledgerGlass(in: Capsule(), interactive: false)
             }
-            // 金额优先保留原始字号，宽度不足时移除图形，再给长金额缩放空间。
-            ViewThatFits(in: .horizontal) {
-                if !typeSize.isAccessibilitySize {
-                    HStack(spacing: 8) {
-                        spending.fixedSize()
-                        Spacer(minLength: 0)
-                        FamilyEmblem().frame(width: 83, height: 70).accessibilityHidden(true)
+            // 搜索键盘出现时仍能切月，把屏幕空间留给搜索结果。
+            if !compact {
+                // 金额优先保留原始字号，宽度不足时移除图形，再给长金额缩放空间。
+                ViewThatFits(in: .horizontal) {
+                    if !typeSize.isAccessibilitySize {
+                        HStack(spacing: 8) {
+                            spending.fixedSize()
+                            Spacer(minLength: 0)
+                            FamilyEmblem().frame(width: 83, height: 70).accessibilityHidden(true)
+                        }
                     }
+                    spending
+                        .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                spending
-                    .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Divider().overlay(LedgerStyle.ink.opacity(0.08))
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
-            layout {
-                metric("收入", amount: summary.income, id: "book.income")
-                metric("结余", amount: summary.balance, id: "book.balance")
+                Divider().overlay(LedgerStyle.ink.opacity(0.08))
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                layout {
+                    metric("收入", amount: summary.income, id: "book.income")
+                    metric("结余", amount: summary.balance, id: "book.balance")
+                }
             }
         }
         .lineLimit(1)
         .minimumScaleFactor(0.48)
         .padding(.horizontal, 20)
-        .padding(.top, 13)
-        .padding(.bottom, 20)
+        .padding(.top, compact ? 6 : 13)
+        .padding(.bottom, compact ? 6 : 20)
         .foregroundStyle(LedgerStyle.ink)
         .ledgerHero()
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: summary.spent)

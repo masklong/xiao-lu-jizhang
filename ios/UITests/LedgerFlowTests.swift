@@ -93,9 +93,13 @@ final class LedgerFlowTests: XCTestCase {
         let query = app.textFields["book.query"]
         query.tap()
         query.typeText("absent")
-        XCTAssertTrue(app.staticTexts["没有匹配的明细"].waitForExistence(timeout: 5))
+        let emptySearch = app.staticTexts["没有匹配的明细"]
+        XCTAssertTrue(emptySearch.waitForExistence(timeout: 5))
+        XCTAssertTrue(emptySearch.isHittable, "空结果提示应在键盘上方可见")
+        XCTAssertTrue(app.buttons["book.previousMonth"].isHittable)
         capture("明细搜索")
         tap("book.search")
+        amount("spent", "12.30")
         tap("book.previousMonth")
         amount("spent", "0.00")
         tap("book.nextMonth")
