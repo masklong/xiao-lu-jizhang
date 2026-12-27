@@ -17,10 +17,12 @@ if __name__ == "__main__" and sys.argv[1:] == ["--serve"]:
         service.serve_forever()
     sys.exit(0)
 
-def call(method, path, token="", body=None, reject=()):
+def call(method, path, token="", body=None, reject=(), revision=None):
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
+    if revision is not None:
+        headers["If-Match"] = f'"{revision}"'
     data = json.dumps(body).encode() if body is not None else None
     req = Request(base + path, data, headers, method=method)
     try:
@@ -28,14 +30,15 @@ def call(method, path, token="", body=None, reject=()):
             assert not reject, (method, path, response.status)
             return json.load(response)
     except HTTPError as error:
-        if error.code not in reject:
-            raise
+        with error:
+            if error.code not in reject:
+                raise
 
 def start(db):
     global base
     p = subprocess.Popen([sys.executable, __file__, "--serve"],
                          stdout=subprocess.PIPE, text=True,
-                         env=dict(os.environ, DB_PATH=str(db)))
+                         env=dict(os.environ, DB_PATH=str(db), LEDGER_CREATE_KEY=""))
     try:
         with p.stdout:
             port = int(p.stdout.readline())
@@ -62,20 +65,32 @@ with tempfile.TemporaryDirectory() as folder:
         for bad in [dict(amount=-1), dict(date="2025-02-29"), dict(amount=3.14)]:
             call("POST", "/entries", a["token"], row | bad, (400,422))
         saved = call("POST", "/entries", a["token"], row)
-        assert saved["author"] == "小林"
+        assert saved["author"] == "小林" and saved["revision"] == 1
         assert call("GET", "/entries", b["token"]) == [saved]
         assert call("GET", "/entries", c["token"]) == []
         call("PUT", path, c["token"], row, (403,404))
         call("DELETE", path, c["token"], reject=(403,404))
         row.update(amount=1050)
-        call("PUT", path, a["token"], row)
+        updated = call("PUT", path, a["token"], row, revision=saved["revision"])
+        assert updated["revision"] == 2
+        call("DELETE", path, b["token"], reject=(409,), revision=saved["revision"])
         server.terminate()
         server.wait()
         server = start(db)
-        assert call("GET", "/entries", b["token"])[0]["amount"] == 1050
-        call("DELETE", path, a["token"])
+        assert call("GET", "/entries", b["token"]) == [updated]
+        assert updated["amount"] == 1050
+        call("DELETE", path, a["token"], revision=updated["revision"])
         assert call("GET", "/entries", b["token"]) == []
-        print("PASS: sharing, isolation, validation, persistence and CRUD")
+        # 重启后用恢复码取回原创建者，撤销旧令牌并移除第二个成员。
+        restored = call("POST", "/recover", body={"recoveryCode": a["recoveryCode"]})
+        call("GET", "/family", a["token"], reject=(401,))
+        family = call("GET", "/family", restored["token"])
+        guest, = [item for item in family["members"] if not item["owner"]]
+        call("DELETE", "/members/" + guest["id"], restored["token"])
+        call("GET", "/entries", b["token"], reject=(401,))
+        call("DELETE", "/me", restored["token"])
+        call("POST", "/recover", body={"recoveryCode": a["recoveryCode"]}, reject=(403,))
+        print("PASS: sharing, isolation, validation, persistence, CRUD, conflicts and account recovery")
     finally:
         server.terminate()
         server.wait()

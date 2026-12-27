@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
-export DOMAIN=localhost COMPOSE_PROJECT_NAME="ledgercheck$(date +%s)$$"
+export DOMAIN=localhost LEDGER_CREATE_KEY="" COMPOSE_PROJECT_NAME="ledgercheck$(date +%s)$$"
 export COMPOSE_FILE="$PWD/compose.yaml:$tmp/test.yaml"
 cat > "$tmp/test.yaml" <<'YAML'
 services:

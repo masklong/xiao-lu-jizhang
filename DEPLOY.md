@@ -5,13 +5,19 @@
 在服务器项目根目录首次部署时，将示例域名换成实际域名，只填主机名。保持此目录名不变，Compose 根据项目名确定数据库卷。
 
 ```bash
-echo 'DOMAIN=ledger.example.com' > .env
+# 首次初始化，已有配置时只检查并补齐缺项，避免重置密钥。
+if [ ! -e .env ]; then
+  umask 077
+  printf 'DOMAIN=ledger.example.com\nLEDGER_CREATE_KEY=%s\n' "$(openssl rand -hex 16)" > .env
+fi
 docker compose config -q
 docker compose up -d --build
 docker compose ps
 docker compose logs --tail=50 proxy api
 curl -fsS https://ledger.example.com/api/health
 ```
+
+家庭私用时请在开放公网前设置独立的 `LEDGER_CREATE_KEY`。未配置时允许任何人创建家庭。只有首次创建家庭需要建家密钥，日常邀请仅分享邀请码。不要将 .env 或未脱敏的 Compose 配置输出提交到仓库。
 
 Caddy 自动申请与续签证书。首次启动需等待健康检查与证书签发。用两台手机创建和加入同一家庭，分别验证新增、修改、删除及刷新。邀请码等同于账本访问凭证，仅在家人间私下传递。建议在阿里云 WAF 对创建和加入接口设置请求频率限制。
 
@@ -23,7 +29,7 @@ Caddy 自动申请与续签证书。首次启动需等待健康检查与证书�
 15 3 * * * /opt/ledger/backup.sh
 ```
 
-备份包含家庭隐私。定期加密复制到异机，检查任务结果、剩余空间与保留期限。升级前备份，更新代码后运行 `docker compose up -d --build` 并复查健康接口。切勿执行 `docker compose down -v`，它会删除数据卷。
+备份包含家庭隐私。定期加密复制到异机，检查任务结果、剩余空间与保留期限。升级前备份并核对 [数据迁移说明](backend/API.md#从首版升级)，更新代码后运行 `docker compose up -d --build` 并复查健康接口。切勿执行 `docker compose down -v`，它会删除数据卷。
 
 ## 恢复到新项目
 

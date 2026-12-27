@@ -1,6 +1,8 @@
 services:
   api:
     build: .
+    environment:
+      LEDGER_CREATE_KEY: ${LEDGER_CREATE_KEY:-}
     restart: unless-stopped
     volumes:
       - ledger:/data
