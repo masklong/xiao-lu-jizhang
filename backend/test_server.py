@@ -15,7 +15,7 @@ from uuid import uuid4
 import server
 
 
-class LedgerTest(unittest.TestCase):
+class LedgerHTTPTestCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -46,6 +46,8 @@ class LedgerTest(unittest.TestCase):
         finally:
             client.close()
 
+
+class LedgerTest(LedgerHTTPTestCase):
     def test_family(self):
         a = self.call("POST", "create", {"name": "甲"})
         b = self.call("POST", "join", {"name": "乙", "code": a["code"]})["token"]
@@ -223,6 +225,8 @@ class LedgerTest(unittest.TestCase):
             db.execute("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?)", (code[:8], *self.item.values(), "甲"))
         ledger.initialize(db_path)
         ledger.initialize(db_path)
+        with closing(sqlite3.connect(db_path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
         self.app.path = db_path
         info = self.call("GET", "family", token=token)
         self.assertTrue(info["owner"])

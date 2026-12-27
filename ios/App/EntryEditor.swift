@@ -5,6 +5,7 @@ struct EntryDraft: Identifiable {
     let id = UUID()
     let entry: Entry?
     let date: Date
+    let bookId: String
 }
 
 struct EntryEditor: View {
@@ -21,6 +22,8 @@ struct EntryEditor: View {
     @State private var category: String
     @State private var note: String
     @State private var date: Date
+    @State private var bookId: String
+    @State private var accountId: String?
     @State private var confirmingDeletion = false
 
     let draft: EntryDraft
@@ -35,6 +38,8 @@ struct EntryEditor: View {
         _category = State(initialValue: item?.category ?? LedgerCategory.expenses[0])
         _note = State(initialValue: item?.note ?? "")
         _date = State(initialValue: draft.date)
+        _bookId = State(initialValue: draft.bookId)
+        _accountId = State(initialValue: item?.accountId)
     }
 
     private var categories: [String] {
@@ -120,6 +125,7 @@ struct EntryEditor: View {
                     .focused($focus, equals: .amount)
                     .accessibilityLabel("金额（元）")
                     .accessibilityIdentifier("editor.amount")
+                if focus == .amount { hideKeyboard }
             }
             .font(.system(.largeTitle, design: .rounded, weight: .bold))
             .foregroundStyle(LedgerStyle.ink)
@@ -165,8 +171,56 @@ struct EntryEditor: View {
         }
     }
 
+    // 新流水不默认扣减任何账户。编辑旧流水时保留已归档的原账户。
+    @ViewBuilder private var associations: some View {
+        if store.accounts.contains(where: { !$0.archived || $0.id == draft.entry?.accountId }) {
+            Menu {
+                Button("不关联账户") { accountId = nil }
+                ForEach(store.accounts.filter { !$0.archived || $0.id == draft.entry?.accountId }) { account in
+                    Button {
+                        accountId = account.id
+                    } label: {
+                        Label(account.name + (account.archived ? "（已归档）" : ""), systemImage: AssetKind.symbol(account.kind))
+                    }
+                    .accessibilityIdentifier("editor.account." + account.id)
+                }
+            } label: {
+                selectionRow(title: "账户", icon: "creditcard",
+                             value: store.accounts.first { $0.id == accountId }?.name ?? "不关联账户")
+            }
+            .accessibilityIdentifier("editor.account")
+            Divider()
+        }
+        if store.books.filter({ !$0.archived }).count > 1 {
+            Menu {
+                ForEach(store.books.filter { !$0.archived }) { book in
+                    Button {
+                        bookId = book.id
+                    } label: { Label(book.name, systemImage: book.icon) }
+                }
+            } label: {
+                selectionRow(title: "账本", icon: "books.vertical",
+                             value: store.books.first { $0.id == bookId }?.name ?? "请选择账本")
+            }
+            .accessibilityIdentifier("editor.book")
+            Divider()
+        }
+    }
+
+    private func selectionRow(title: String, icon: String, value: String) -> some View {
+        HStack {
+            Label(title, systemImage: icon).foregroundStyle(LedgerStyle.ink)
+            Spacer()
+            Text(value).lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down").font(.caption)
+        }
+        .frame(minHeight: 36)
+        .contentShape(Rectangle())
+    }
+
     private var metadata: some View {
         VStack(alignment: .leading, spacing: 12) {
+            associations
             DatePicker(selection: $date, displayedComponents: .date) {
                 Label("日期", systemImage: "calendar")
             }
@@ -214,7 +268,7 @@ struct EntryEditor: View {
         let item = Entry(id: draft.entry?.id ?? draft.id.uuidString.lowercased(), amount: cents,
                          kind: expense ? "expense" : "income", category: category,
                          date: LedgerDate.key(date), note: note.trimmed, author: nil,
-                         revision: draft.entry?.revision)
+                         revision: draft.entry?.revision, bookId: bookId, accountId: accountId)
         Task {
             await store.run {
                 try await store.change(item, method: draft.entry == nil ? "POST" : "PUT")

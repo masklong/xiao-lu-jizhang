@@ -55,8 +55,7 @@ enum Vault {
 final class Store: ObservableObject {
     @Published private(set) var session: Session?
     @Published private(set) var family: FamilyInfo?
-    @Published private(set) var entries: [Entry] = []
-    @Published private(set) var hasLoadedEntries = false
+    @Published private(set) var workspace: LedgerWorkspace?
     @Published private(set) var busy = false
     @Published var error: String?
 
@@ -92,7 +91,7 @@ final class Store: ObservableObject {
     }
 
     // 认证请求使用显式地址，其余请求只访问当前会话绑定的服务器。
-    private func request<Response: Decodable>(_ path: String, _ method: String, _ body: Data? = nil,
+    func request<Response: Decodable>(_ path: String, _ method: String, _ body: Data? = nil,
                                               loginBase: URL? = nil, revision: Int? = nil) async throws -> Response {
         try Task.checkCancellation()
         let expected = session
@@ -188,8 +187,7 @@ final class Store: ObservableObject {
     private func reset() {
         session = nil
         family = nil
-        entries = []
-        hasLoadedEntries = false
+        workspace = nil
     }
 
     private func clearRevokedSession() throws {
@@ -293,11 +291,10 @@ final class Store: ObservableObject {
         if let id {
             family?.members.removeAll { $0.id == id }
             // 服务端会匿名化原作者并递增关联流水的版本，不能沿用旧快照。
-            entries = []
-            hasLoadedEntries = false
+            workspace = nil
         }
         try persist(current)
-        if id != nil { try await loadEntries() }
+        if id != nil { try await loadWorkspace() }
     }
 
     func deleteAccount() async throws {
@@ -306,54 +303,44 @@ final class Store: ObservableObject {
         try clearRevokedSession()
     }
 
-    // MARK: - 流水
+    // MARK: - 家庭账本
 
     func refresh() async {
         await run {
             guard session != nil else { return }
-            try await loadEntries()
+            try await loadWorkspace()
         }
     }
 
-    private func loadEntries() async throws {
-        let records: [Entry] = try await request("entries", "GET")
-        guard records.allSatisfy(\.validRecord), Set(records.map(\.id)).count == records.count else {
-            throw Failure.invalidResponse
-        }
-        entries = records
-        hasLoadedEntries = true
+    private func loadWorkspace() async throws {
+        let value: LedgerWorkspace = try await request("workspace", "GET")
+        try apply(value)
     }
 
-    func change(_ item: Entry, method: String) async throws {
-        guard item.validFields else { throw Failure("请检查金额、日期、分类和备注") }
-        let path: String
-        let revision: Int?
-        switch method {
-        case "POST":
-            path = "entries"
-            revision = nil
-        case "PUT", "DELETE":
-            guard let version = item.revision, version > 0 else { throw Failure("版本信息缺失，请刷新后重试") }
-            path = "entries/" + item.id
-            revision = version
-        default:
-            throw Failure("不支持此操作")
+    func apply(_ value: LedgerWorkspace, selecting preferred: String? = nil) throws {
+        try value.validate()
+        guard let session else { throw CancellationError() }
+        workspace = value
+
+        // 当前账本被家人归档或删除时，回到主账本并清除已经失效的选择。
+        let selection = preferred ?? session.selectedBookID
+        if let selection, let book = value.book(preferred: selection) {
+            let previous = session.selectedBookID ?? value.books.first(where: \.primary)?.id
+            if book.id != previous { selectBook(book.id) }
         }
-        if method == "DELETE" {
-            let result: [String: String] = try await request(path, method, revision: revision)
-            guard result.isEmpty else { throw Failure.invalidResponse }
-            entries.removeAll { $0.id == item.id }
+    }
+
+    func selectBook(_ id: String) {
+        guard var current = session, books.contains(where: { $0.id == id && !$0.archived }) else {
+            error = "账本已不可用，请刷新后重试"
             return
         }
-
-        let saved: Entry = try await request(path, method, JSONEncoder().encode(item), revision: revision)
-        guard saved.validRecord, saved.id == item.id, saved.amount == item.amount, saved.kind == item.kind,
-              saved.category == item.category, saved.date == item.date, saved.note == item.note,
-              let savedVersion = saved.revision, savedVersion > (revision ?? 0) else { throw Failure.invalidResponse }
-        if let index = entries.firstIndex(where: { $0.id == saved.id }) {
-            entries[index] = saved
-        } else {
-            entries.insert(saved, at: 0)
+        current.selectedBookID = id
+        session = current
+        do {
+            try save(current)
+        } catch {
+            self.error = "已切换账本，但本机未能记住选择。下次打开请重新选择"
         }
     }
 }

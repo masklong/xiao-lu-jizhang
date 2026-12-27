@@ -1,13 +1,20 @@
 """家庭、成员与流水。一次 API 请求对应一个数据库事务。"""
 
-import datetime
 import hashlib
 import re
 import secrets
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import uuid4
+
+if __package__:
+    from . import workspace, workspace_schema
+    from .validation import Failure, field
+else:
+    import workspace
+    import workspace_schema
+    from validation import Failure, field
 
 
 # 初始结构也用于全新数据库，使首次部署和旧版升级走同一条迁移路径。
@@ -28,13 +35,6 @@ CREATE TABLE IF NOT EXISTS entries (
 CREATE INDEX IF NOT EXISTS by_date ON entries(family, date DESC);
 """
 
-ENTRY_INPUT = ("id", "amount", "kind", "category", "date", "note")
-FIELDS = ",".join((*ENTRY_INPUT, "author", "revision"))
-
-
-class Failure(Exception):
-    """(HTTP 状态码, 对外可见的稳定业务错误)"""
-
 
 def connect(path, *, create=False):
     # 运行中卷挂载丢失时不能静默创建空账本。
@@ -47,53 +47,58 @@ def connect(path, *, create=False):
 
 def check_schema(db):
     # 用实际查询检查各表与修订字段，避免只靠库文件存在或版本号判断健康。
-    db.execute("""SELECT (SELECT revision FROM entries LIMIT 1),
+    db.execute("""SELECT (SELECT bookId FROM entries LIMIT 1),
+                         (SELECT isPrimary FROM books LIMIT 1),
+                         (SELECT opening FROM accounts LIMIT 1),
+                         (SELECT copyId FROM budgets LIMIT 1),
+                         (SELECT itemCount FROM budget_copies LIMIT 1),
+                         (SELECT accountId FROM movements LIMIT 1),
                          (SELECT recovery_digest FROM families LIMIT 1),
                          (SELECT owner FROM members LIMIT 1),
-                         (SELECT id FROM deleted_entries LIMIT 1)""").fetchone()
+                         (SELECT id FROM deleted_resources LIMIT 1)""").fetchone()
+
+
+def upgrade_members(db):
+    db.execute("ALTER TABLE families ADD COLUMN recovery_digest BLOB")
+    db.execute("ALTER TABLE members ADD COLUMN id TEXT")
+    db.execute("ALTER TABLE members ADD COLUMN owner INTEGER NOT NULL DEFAULT 0")
+    db.execute("CREATE UNIQUE INDEX member_id ON members(id)")
+    db.execute("CREATE UNIQUE INDEX family_owner ON members(family) WHERE owner=1")
+    db.execute("CREATE INDEX family_members ON members(family, name)")
+    db.execute("ALTER TABLE entries ADD COLUMN author_id TEXT")
+    db.execute("ALTER TABLE entries ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+    db.execute("""CREATE TABLE deleted_entries (
+        family TEXT NOT NULL REFERENCES families(selector) ON DELETE CASCADE,
+        id TEXT NOT NULL, PRIMARY KEY(family, id))""")
+
+    # 旧版成员只能新增，首个成员即创建者。重名作者无法可靠归属，保留原流水。
+    db.execute("UPDATE members SET owner=1 WHERE rowid IN (SELECT min(rowid) FROM members GROUP BY family)")
+    for row in db.execute("SELECT rowid FROM members").fetchall():
+        db.execute("UPDATE members SET id=? WHERE rowid=?", (str(uuid4()), row["rowid"]))
+    db.execute("""UPDATE entries SET author_id=(
+        SELECT min(id) FROM members
+        WHERE family=entries.family AND name=entries.author HAVING count(*)=1)""")
 
 
 def initialize(path):
     with closing(connect(path, create=True)) as db, db:
         db.executescript("BEGIN IMMEDIATE;\n" + BASE_SCHEMA)
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 1:
+        if version == 2:
             check_schema(db)
             return
-        if version != 0:
+        if version not in (0, 1):
             raise RuntimeError("账本数据版本与当前服务不兼容")
-
-        db.execute("ALTER TABLE families ADD COLUMN recovery_digest BLOB")
-        db.execute("ALTER TABLE members ADD COLUMN id TEXT")
-        db.execute("ALTER TABLE members ADD COLUMN owner INTEGER NOT NULL DEFAULT 0")
-        db.execute("CREATE UNIQUE INDEX member_id ON members(id)")
-        db.execute("CREATE UNIQUE INDEX family_owner ON members(family) WHERE owner=1")
-        db.execute("CREATE INDEX family_members ON members(family, name)")
-        db.execute("ALTER TABLE entries ADD COLUMN author_id TEXT")
-        db.execute("ALTER TABLE entries ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
-        db.execute("""CREATE TABLE deleted_entries (
-            family TEXT NOT NULL REFERENCES families(selector) ON DELETE CASCADE,
-            id TEXT NOT NULL, PRIMARY KEY(family, id))""")
-
-        # 旧版成员只能新增，首个成员即创建者。重名作者无法可靠归属，保留原流水。
-        db.execute("UPDATE members SET owner=1 WHERE rowid IN (SELECT min(rowid) FROM members GROUP BY family)")
-        for row in db.execute("SELECT rowid FROM members").fetchall():
-            db.execute("UPDATE members SET id=? WHERE rowid=?", (str(uuid4()), row["rowid"]))
-        db.execute("""UPDATE entries SET author_id=(
-            SELECT min(id) FROM members
-            WHERE family=entries.family AND name=entries.author HAVING count(*)=1)""")
+        if version == 0:
+            upgrade_members(db)
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise RuntimeError("旧账本关联异常，请先检查备份")
+
+        workspace_schema.upgrade(db)
+        if db.execute("PRAGMA foreign_key_check").fetchone():
+            raise RuntimeError("升级后账本关联异常，请先检查备份")
         check_schema(db)
-        db.execute("PRAGMA user_version=1")
-
-
-def field(body, key, limit, required=True):
-    value = body.get(key, None if required else "")
-    if not isinstance(value, str) or len(value) > limit or (required and not value.strip()):
-        raise Failure(400, "请检查输入内容")
-    value.encode("utf-8")
-    return value.strip()
+        db.execute("PRAGMA user_version=2")
 
 
 def digest(token):
@@ -132,6 +137,7 @@ def register(db, body, create, create_key):
         family, salt = code[:8], secrets.token_bytes(16)
         db.execute("INSERT INTO families(selector,salt,verifier) VALUES (?,?,?)",
                    (family, salt, verifier(code, salt)))
+        workspace_schema.create_primary(db, family)
         response["recoveryCode"] = reset_recovery(db, family)
     else:
         code = field(body, "code", 40).upper()
@@ -193,61 +199,6 @@ def remove_member(db, member, target=None):
     return {"code": invite(db, family)} if target else {}
 
 
-def entry_values(body):
-    uid = field(body, "id", 36)
-    amount, kind = body.get("amount"), body.get("kind")
-    date = field(body, "date", 10)
-    if (str(UUID(uid)) != uid.lower() or type(amount) is not int
-            or not 1 <= amount <= 999999999999 or kind not in ("expense", "income")
-            or datetime.date.fromisoformat(date).isoformat() != date):
-        raise Failure(400, "请检查金额、日期和类型")
-    return uid, amount, kind, field(body, "category", 32), date, field(body, "note", 500, False)
-
-
-def create_entry(db, member, body):
-    values = entry_values(body)
-    uid, family = values[0], member["family"]
-    old = db.execute(f"SELECT {FIELDS},author_id FROM entries WHERE family=? AND id=?",
-                     (family, uid)).fetchone()
-    if old:
-        # 响应丢失后，只有原作者、原内容的重复提交才视为成功。
-        if old["author_id"] != member["id"] or tuple(old[key] for key in ENTRY_INPUT) != values:
-            raise Failure(409, "此账目已存在，请刷新")
-    elif db.execute("SELECT 1 FROM deleted_entries WHERE family=? AND id=?", (family, uid)).fetchone():
-        raise Failure(409, "账目已删除，请刷新")
-    else:
-        db.execute("""INSERT INTO entries(family,id,amount,kind,category,date,note,author,author_id)
-                      VALUES (?,?,?,?,?,?,?,?,?)""", (family, *values, member["name"], member["id"]))
-    return read_entry(db, family, uid)
-
-
-def read_entry(db, family, uid):
-    row = db.execute(f"SELECT {FIELDS} FROM entries WHERE family=? AND id=?", (family, uid)).fetchone()
-    if not row:
-        raise Failure(404, "账目不存在")
-    return dict(row)
-
-
-def change_entry(db, family, uid, body, if_match, delete):
-    # 外层事务持有写锁，在验证至提交之间不会被其他设备插入修改。
-    current = read_entry(db, family, uid)
-    if if_match is None:
-        raise Failure(428, "请升级客户端后再操作")
-    if if_match != f'"{current["revision"]}"':
-        raise Failure(409, "账目已被其他成员更新，请刷新后再试")
-    if delete:
-        db.execute("DELETE FROM entries WHERE family=? AND id=?", (family, uid))
-        # 仅留标识，防止断线重放新增请求时复活已删账目。
-        db.execute("INSERT INTO deleted_entries VALUES (?,?)", (family, uid))
-        return {}
-    values = entry_values(body)
-    if values[0] != uid:
-        raise Failure(400, "账目标识不一致")
-    db.execute("""UPDATE entries SET amount=?,kind=?,category=?,date=?,note=?,revision=revision+1
-                  WHERE family=? AND id=?""", (*values[1:], family, uid))
-    return read_entry(db, family, uid)
-
-
 def route(db, method, path, auth, body, if_match, create_key):
     # 修改前先占有写事务，确保撤销令牌、轮换授权和数据写入不会交错。
     db.execute("BEGIN" if method == "GET" else "BEGIN IMMEDIATE")
@@ -278,13 +229,4 @@ def route(db, method, path, auth, body, if_match, create_key):
             return remove_member(db, member)
         if re.fullmatch(r"/api/members/[0-9a-f-]{36}", path):
             return remove_member(db, member, path.split("/")[-1])
-    if path == "/api/entries":
-        if method == "GET":
-            return [dict(row) for row in db.execute(
-                f"SELECT {FIELDS} FROM entries WHERE family=? ORDER BY date DESC,rowid DESC",
-                (family,))]
-        if method == "POST":
-            return create_entry(db, member, body)
-    if method in ("PUT", "DELETE") and re.fullmatch(r"/api/entries/[0-9a-fA-F-]{36}", path):
-        return change_entry(db, family, path.split("/")[-1], body, if_match, method == "DELETE")
-    raise Failure(404, "接口不存在")
+    return workspace.route(db, member, method, path, body, if_match)

@@ -74,9 +74,35 @@ with tempfile.TemporaryDirectory() as folder:
         updated = call("PUT", path, a["token"], row, revision=saved["revision"])
         assert updated["revision"] == 2
         call("DELETE", path, b["token"], reject=(409,), revision=saved["revision"])
+
+        # 旧版和新版读写同一个家庭，其他账本及资产数据只出现在新接口。
+        book = dict(id=str(uuid.uuid4()), name="出行", icon="airplane")
+        account = dict(id=str(uuid.uuid4()), name="零钱", kind="wallet", opening=5000)
+        call("POST", "/workspace/books", a["token"], book)
+        call("POST", "/workspace/accounts", b["token"], account)
+        item = dict(row, id=str(uuid.uuid4()), bookId=book["id"], accountId=account["id"])
+        call("POST", "/workspace/entries", a["token"], item)
+        budget = dict(id=str(uuid.uuid4()), period="2024-02", bookId=book["id"], amount=30000)
+        call("POST", "/workspace/budgets", a["token"], budget)
+        copy = dict(id=str(uuid.uuid4()), bookId=book["id"], sourcePeriod="2024-02", period="2024-03")
+        call("POST", "/workspace/budgets/copy", a["token"], copy)
+        movement = dict(id=str(uuid.uuid4()), kind="adjustment", accountId=account["id"],
+                        expectedBalance=3950, amount=-50, date="2024-02-29")
+        snapshot = call("POST", "/workspace/movements", b["token"], movement)
+        assert len(snapshot["entries"]) == 2
+        assert snapshot["movements"][0]["amount"] == -50
+        assert call("GET", "/workspace", a["token"]) == snapshot
+        assert call("GET", "/workspace", c["token"])["accounts"] == []
         server.terminate()
         server.wait()
         server = start(db)
+        assert call("GET", "/workspace", b["token"]) == snapshot
+        # 重启后丢失响应的重试只能确认原复制结果，不得复活已删除的预算。
+        assert call("POST", "/workspace/budgets/copy", a["token"], copy) == snapshot
+        copied, = [bgt for bgt in snapshot["budgets"] if bgt["period"] == copy["period"]]
+        call("DELETE", "/workspace/budgets/" + copied["id"], b["token"], revision=copied["revision"])
+        call("POST", "/workspace/budgets/copy", a["token"], copy, reject=(409,))
+        assert len(call("GET", "/workspace", b["token"])["budgets"]) == 1
         assert call("GET", "/entries", b["token"]) == [updated]
         assert updated["amount"] == 1050
         call("DELETE", path, a["token"], revision=updated["revision"])
@@ -90,7 +116,7 @@ with tempfile.TemporaryDirectory() as folder:
         call("GET", "/entries", b["token"], reject=(401,))
         call("DELETE", "/me", restored["token"])
         call("POST", "/recover", body={"recoveryCode": a["recoveryCode"]}, reject=(403,))
-        print("PASS: sharing, isolation, validation, persistence, CRUD, conflicts and account recovery")
+        print("PASS: shared books, assets, budgets, isolation, persistence, CRUD, conflicts and recovery")
     finally:
         server.terminate()
         server.wait()

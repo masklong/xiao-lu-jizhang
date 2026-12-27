@@ -31,9 +31,18 @@ final class StoreTests: XCTestCase {
         return ["name": "爸爸", "owner": true, "members": members]
     }
 
+    private let bookID = "4ca4257e-33c4-46a8-8613-4a0f265dc758"
+
+    // v2 写入与刷新均返回同一份家庭快照，保留原有修订号、登录失效与错误恢复断言。
+    private func workspace(_ records: [[String: Any]]) -> [String: Any] {
+        let book: [String: Any] = ["id": bookID, "name": "家庭账本", "icon": "house.fill",
+                                   "archived": false, "primary": true, "revision": 1]
+        return ["books": [book], "entries": records, "accounts": [], "movements": [], "budgets": []]
+    }
+
     private func record(revision: Int = 1, author: String = "爸爸") -> [String: Any] {
         ["id": "48f6eaa2-31c0-4f5a-8299-5734e433fbf4", "amount": 1230, "kind": "expense",
-         "category": "餐饮", "date": "2024-02-29", "note": "早餐", "author": author, "revision": revision]
+         "category": "餐饮", "date": "2024-02-29", "note": "早餐", "author": author, "revision": revision, "bookId": bookID]
     }
 
     private func response(_ request: URLRequest, _ payload: Any, status: Int = 200,
@@ -144,8 +153,8 @@ final class StoreTests: XCTestCase {
                 XCTAssertEqual(request.httpMethod, "DELETE")
                 XCTAssertEqual(saved?.invitePending, true)
                 return try self.response(request, ["code": finalInvite])
-            case "/api/entries":
-                return try self.response(request, [self.record(revision: 2, author: "已退出成员")])
+            case "/api/workspace":
+                return try self.response(request, self.workspace([self.record(revision: 2, author: "已退出成员")]))
             default:
                 XCTFail("未知家庭接口")
                 throw URLError(.unsupportedURL)
@@ -176,11 +185,11 @@ final class StoreTests: XCTestCase {
             case 1:
                 XCTAssertEqual(request.httpMethod, "POST")
                 XCTAssertNil(version)
-                return try self.response(request, self.record())
+                return try self.response(request, self.workspace([self.record()]))
             case 2:
                 XCTAssertEqual(request.httpMethod, "PUT")
                 XCTAssertEqual(version, "\"1\"")
-                return try self.response(request, self.record(revision: 2))
+                return try self.response(request, self.workspace([self.record(revision: 2)]))
             case 3:
                 XCTAssertEqual(version, "\"1\"")
                 return try self.response(request, ["error": "冲突"], status: 409)
@@ -188,11 +197,11 @@ final class StoreTests: XCTestCase {
                 XCTAssertEqual(request.httpMethod, "DELETE")
                 XCTAssertEqual(version, "\"2\"")
                 XCTAssertNil(request.httpBody)
-                return try self.response(request, [String: String]())
+                return try self.response(request, self.workspace([]))
             }
         }
         let item = Entry(id: "48f6eaa2-31c0-4f5a-8299-5734e433fbf4", amount: 1230, kind: "expense",
-                         category: "餐饮", date: "2024-02-29", note: "早餐", author: nil)
+                         category: "餐饮", date: "2024-02-29", note: "早餐", author: nil, bookId: bookID)
         try await store.change(item, method: "POST")
         let original = try XCTUnwrap(store.entries.first)
         try await store.change(original, method: "PUT")
@@ -207,7 +216,7 @@ final class StoreTests: XCTestCase {
     func testInvalidRefreshCannotReplaceLastSnapshot() async throws {
         var payload = [record()]
         let store = Store(load: owner, save: { _ in XCTFail() }) { request in
-            try self.response(request, payload)
+            try self.response(request, self.workspace(payload))
         }
         await store.refresh()
         let original = try XCTUnwrap(store.entries.first)
@@ -237,7 +246,7 @@ final class StoreTests: XCTestCase {
         let store = Store(load: owner, save: { if $0 == nil { deletions += 1 } }) { request in
             if status != 200 { return try self.response(request, ["error": "拒绝"], status: status) }
             if request.url?.path == "/api/family" { return try self.response(request, self.family()) }
-            return try self.response(request, [self.record()])
+            return try self.response(request, self.workspace([self.record()]))
         }
         try await store.loadFamily()
         await store.refresh()
@@ -258,7 +267,7 @@ final class StoreTests: XCTestCase {
         var duringRequest = {}
         let store = Store(load: owner, save: { _ in }) { request in
             duringRequest()
-            return try self.response(request, [self.record()])
+            return try self.response(request, self.workspace([self.record()]))
         }
         duringRequest = { [weak store] in store?.leave() }
         await store.refresh()

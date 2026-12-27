@@ -16,7 +16,7 @@ jobs:
         run: ./verify-deployment.sh
   ios:
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: ios

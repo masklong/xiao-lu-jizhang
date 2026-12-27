@@ -35,14 +35,24 @@ enum LedgerHTTP {
             default: return Failure("当前成员没有此操作权限")
             }
         case 404:
+            if path == "workspace" { return Failure("服务端尚未支持多账本，请先升级记账服务") }
+            if path == "workspace/budgets/copy" { return Failure("上一期没有可复制的预算，请刷新后核对") }
             return Failure("未找到记录或成员，请刷新后重试；也请核对服务器地址")
         case 409, 428:
             if path == "me" { return Failure("请先移除其他成员，再注销并删除家庭账本") }
-            if path == "entries" { return Failure("这笔记录已存在，请先刷新账本核对") }
+            if path == "workspace/books" || path == "workspace/accounts" {
+                return Failure("名称已使用或记录已存在，请刷新后核对")
+            }
+            if path.hasPrefix("workspace/budgets") { return Failure("该期预算已存在或被修改，请刷新后核对") }
+            if path == "workspace/movements" { return Failure("账户余额已变动或记录已存在，请刷新后重新核对") }
+            if path == "workspace/entries" { return Failure("这笔记录已存在，请先刷新账本核对") }
             return Failure("记录已被家人修改，请关闭编辑页并刷新后重试")
         case 429:
             return Failure("操作频繁，请稍后再试")
-        case 400, 413, 422:
+        case 422:
+            if method == "DELETE" { return Failure("仍有关联记录，无法删除，请保留或归档") }
+            return Failure("请检查账本和账户是否已归档，刷新后再试")
+        case 400, 413:
             return Failure("请检查填写内容和长度")
         default:
             return unavailable(method)

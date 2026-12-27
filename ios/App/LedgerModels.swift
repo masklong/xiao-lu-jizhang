@@ -34,6 +34,8 @@ struct Entry: Codable, Identifiable, Equatable {
     let kind, category, date, note: String
     let author: String?
     var revision: Int? = nil
+    var bookId: String? = nil
+    var accountId: String? = nil
 
     var expense: Bool { kind == "expense" }
 
@@ -69,6 +71,8 @@ struct Session: Codable, Equatable {
     var recoveryCode: String? = nil
     // 轮换已发起但尚未拿到新码，旧邀请码不得展示或分享。
     var invitePending: Bool? = nil
+    // 选择仅对本设备当前登录生效，同一家人可以使用不同账本。
+    var selectedBookID: String? = nil
 
     static func apiBase(_ address: String) throws -> URL {
         guard let url = URL(string: address.trimmed, encodingInvalidCharacters: false),
@@ -93,6 +97,7 @@ struct Session: Codable, Equatable {
               token.range(of: #"\A[A-Za-z0-9_-]{43}\z"#, options: .regularExpression) != nil,
               code.isFamilyCode(length: 20),
               invitePending != true || owner == true,
+              selectedBookID.map({ UUID(uuidString: $0) != nil }) != false,
               (name == nil && owner == nil) || (name?.validName == true && owner != nil) else { return false }
         guard let recoveryCode else { return true }
         return owner == true && recoveryCode.isFamilyCode(length: 32) && recoveryCode.prefix(8) == code.prefix(8)

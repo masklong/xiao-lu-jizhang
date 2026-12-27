@@ -81,6 +81,20 @@ struct CategoryTotal: Identifiable {
     let id: String
     let amount: Decimal
     let share: Decimal
+
+    // 先按周期与收支类型筛选，再由同一批流水计算总额和占比，同额按分类名稳定排序。
+    static func summarize(_ entries: some Sequence<Entry>) -> (total: Decimal, categories: [CategoryTotal]) {
+        let amounts = entries.reduce(into: [String: Decimal]()) { result, item in
+            result[item.category, default: 0] += Decimal(item.amount)
+        }
+        let total = amounts.values.reduce(Decimal.zero, +)
+        guard total > 0 else { return (0, []) }
+        var ranking: [CategoryTotal] = amounts.map { key, value in
+            CategoryTotal(id: key, amount: value, share: value / total)
+        }
+        ranking.sort { $0.amount == $1.amount ? $0.id < $1.id : $0.amount > $1.amount }
+        return (total, ranking)
+    }
 }
 
 // 金额全程以分计算，同日保持服务端返回的顺序。检索只影响明细，不改变整月统计。
@@ -109,13 +123,6 @@ struct LedgerSummary {
     }
 
     func categories(expense: Bool) -> [CategoryTotal] {
-        let total = expense ? spent : income
-        guard total > 0 else { return [] }
-        var amounts = [String: Decimal]()
-        for entry in entries where entry.expense == expense {
-            amounts[entry.category, default: 0] += Decimal(entry.amount)
-        }
-        return amounts.map { CategoryTotal(id: $0.key, amount: $0.value, share: $0.value / total) }
-            .sorted { $0.amount == $1.amount ? $0.id < $1.id : $0.amount > $1.amount }
+        CategoryTotal.summarize(entries.lazy.filter { $0.expense == expense }).categories
     }
 }

@@ -3,3 +3,6 @@
 backend/*
 !backend/server.py
 !backend/ledger.py
+!backend/validation.py
+!backend/workspace.py
+!backend/workspace_schema.py

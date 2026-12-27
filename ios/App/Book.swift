@@ -7,7 +7,8 @@ struct Book: View {
     @State private var draft: EntryDraft?
     @State private var removing: Entry?
     @State private var family = false
-    @State private var showingStats = false
+    @State private var managingBooks = false
+    @State private var tab = LedgerTab.details
     @State private var searching = false
     @State private var query = ""
     @FocusState private var searchFocused: Bool
@@ -18,7 +19,11 @@ struct Book: View {
         VStack(spacing: 0) {
             titleBar
             if store.hasLoadedEntries {
-                ledger(LedgerSummary(entries: store.entries, month: month))
+                tabContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !searchFocused {
+                    LedgerNavigation(tab: $tab, add: startEntry)
+                }
             } else if store.busy {
                 ProgressView("正在同步家庭账本")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -34,8 +39,14 @@ struct Book: View {
         .background(LedgerStyle.paper)
         .toolbar(.hidden, for: .navigationBar)
         .task { await store.refresh() }
+        .onChange(of: tab) { _, _ in closeSearch() }
+        .onChange(of: store.currentBook?.id) { _, _ in closeSearch() }
+        .sheet(isPresented: $managingBooks) {
+            BookManager(month: month).reportErrors(store)
+        }
         .onChange(of: phase) { _, state in
-            if state == .active && draft == nil && !family && removing == nil {
+            // 回到前台重新确认成员权限。编辑器持有独立草稿，提交时仍使用打开时的修订号。
+            if state == .active && !family {
                 Task { await store.refresh() }
             }
         }
@@ -46,7 +57,7 @@ struct Book: View {
         .sheet(item: $draft) { draft in
             EntryEditor(draft: draft) { newMonth in
                 month = newMonth
-                showingStats = false
+                tab = .details
                 closeSearch()
             }
             .reportErrors(store)
@@ -60,11 +71,43 @@ struct Book: View {
         }
     }
 
+    @ViewBuilder private var tabContent: some View {
+        switch tab {
+        case .details: ledger(LedgerSummary(entries: store.entries, month: month))
+        case .analysis: AnalysisView(month: $month)
+        case .budget: BudgetView(month: $month)
+        case .assets: AssetView()
+        }
+    }
+
     private var titleBar: some View {
         HStack(spacing: 12) {
-            Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "小鹿记账")
-                .font(.title.bold())
-            Spacer()
+            Text(tab.title)
+                .font(.title2.bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .layoutPriority(1)
+            Spacer(minLength: 0)
+            if let book = store.currentBook {
+                Button {
+                    searchFocused = false
+                    managingBooks = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: book.icon)
+                        Text(book.name).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.caption2.bold())
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 38)
+                    .background(LedgerStyle.surface, in: Capsule())
+                    .frame(minHeight: 44)
+                }
+                .disabled(store.busy)
+                .accessibilityLabel("账本管理，" + book.name)
+                .accessibilityIdentifier("book.manage")
+            }
             if store.busy { ProgressView() }
             Button {
                 searchFocused = false
@@ -89,6 +132,13 @@ struct Book: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             }
+            if let plan = store.budgets.first(where: { $0.period == LedgerDate.monthKey(month) && $0.category.isEmpty }) {
+                Section {
+                    budgetLink(plan, spent: summary.spent)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+            }
             Section {
                 controls(entryCount: summary.entries.count)
                     .listRowInsets(EdgeInsets())
@@ -96,8 +146,6 @@ struct Book: View {
             }
             if summary.entries.isEmpty {
                 emptyMonth
-            } else if showingStats {
-                CategoryStatistics(summary: summary)
             } else {
                 details(summary.days(matching: query))
             }
@@ -108,70 +156,63 @@ struct Book: View {
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refresh() }
-        .safeAreaInset(edge: .bottom) {
-            if !searchFocused {
-                addButton
+    }
+
+    private func budgetLink(_ plan: LedgerBudget, spent: Decimal) -> some View {
+        let remaining = Decimal(plan.amount) - spent
+        return Button {
+            tab = .budget
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "chart.pie.fill")
+                    .foregroundStyle(remaining < 0 ? Color.orange : LedgerStyle.accent)
+                Text(remaining < 0 ? "超出月预算" : "月预算剩余")
+                Spacer(minLength: 0)
+                Text(LedgerMoney.display(abs(remaining)))
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                Image(systemName: "chevron.right").font(.caption)
             }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 16)
+            .frame(minHeight: 48)
+            .background(LedgerStyle.surface, in: RoundedRectangle(cornerRadius: 16))
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("book.budgetLink")
     }
 
     private func controls(entryCount: Int) -> some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 24) {
-                tab("明细", stats: false)
-                tab("统计", stats: true)
-                Spacer()
-                if !searching && entryCount > 0 {
-                    Text("共 \(entryCount) 笔")
-                        .font(.subheadline)
-                        .foregroundStyle(LedgerStyle.ink.opacity(0.72))
-                        .lineLimit(1)
-                }
-                if !showingStats {
-                    Button {
-                        if searching {
-                            closeSearch()
-                        } else {
-                            searching = true
-                            searchFocused = true
-                        }
-                    } label: {
-                        Label(searching ? "关闭搜索" : "搜索明细", systemImage: searching ? "xmark" : "magnifyingglass")
-                            .labelStyle(.iconOnly)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("book.search")
-                }
-            }
+        HStack(spacing: 10) {
             if searching {
-                TextField("搜索本月分类、备注或记账人", text: $query)
+                TextField("搜索分类、备注或记账人", text: $query)
                     .focused($searchFocused)
                     .submitLabel(.search)
                     .padding(12)
                     .background(LedgerStyle.surface, in: RoundedRectangle(cornerRadius: 16))
                     .accessibilityIdentifier("book.query")
+            } else {
+                Text("收支明细").font(.headline)
+                Text("共 \(entryCount) 笔")
+                    .font(.subheadline)
+                    .foregroundStyle(LedgerStyle.ink.opacity(0.7))
+                Spacer()
             }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func tab(_ title: String, stats: Bool) -> some View {
-        let selected = showingStats == stats
-        return Button {
-            showingStats = stats
-            closeSearch()
-        } label: {
-            Text(title)
-                .font(.title3.weight(selected ? .bold : .medium))
-                .foregroundStyle(selected ? LedgerStyle.ink : .secondary)
-                .frame(minWidth: 44, minHeight: 44)
-                .overlay(alignment: .bottom) {
-                    if selected { Capsule().fill(LedgerStyle.honey).frame(width: 26, height: 4) }
+            Button {
+                if searching {
+                    closeSearch()
+                } else {
+                    searching = true
+                    searchFocused = true
                 }
+            } label: {
+                Label(searching ? "关闭搜索" : "搜索明细", systemImage: searching ? "xmark" : "magnifyingglass")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("book.search")
         }
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier(stats ? "book.stats" : "book.details")
     }
 
     private func closeSearch() {
@@ -196,9 +237,10 @@ struct Book: View {
                             store.error = "无法读取这笔记录的记账日，请刷新后重试"
                             return
                         }
-                        draft = EntryDraft(entry: entry, date: day)
+                        guard let bookID = entry.bookId else { return }
+                        draft = EntryDraft(entry: entry, date: day, bookId: bookID)
                     } label: {
-                        EntryRow(entry: entry)
+                        EntryRow(entry: entry, account: store.accounts.first(where: { $0.id == entry.accountId })?.name)
                     }
                     .buttonStyle(.plain)
                     .disabled(store.busy)
@@ -236,29 +278,18 @@ struct Book: View {
         .listRowBackground(Color.clear)
     }
 
-    private var addButton: some View {
-        Button {
-            let today = Date()
-            let date = LedgerDate.monthKey(month) == LedgerDate.monthKey(today) ? today : month
-            draft = EntryDraft(entry: nil, date: date)
-        } label: {
-            Label("记一笔", systemImage: "plus")
-                .font(.headline)
-                .foregroundStyle(LedgerStyle.forest)
-                .padding(.horizontal, 36)
-                .frame(minHeight: 56)
-                .background(LedgerStyle.honey, in: Capsule())
-                .shadow(color: .black.opacity(0.13), radius: 9, y: 4)
-        }
-        .padding(.vertical, 10)
-        .disabled(store.busy)
-        .accessibilityIdentifier("book.add")
+    private func startEntry() {
+        guard let book = store.currentBook else { return }
+        let today = Date()
+        let date = LedgerDate.monthKey(month) == LedgerDate.monthKey(today) ? today : month
+        draft = EntryDraft(entry: nil, date: date, bookId: book.id)
     }
 }
 
 private struct EntryRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let entry: Entry
+    let account: String?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -267,7 +298,7 @@ private struct EntryRow: View {
             layout {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(entry.category).font(.headline)
-                    Text([entry.author ?? "", entry.note].filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text([entry.author ?? "", account ?? "", entry.note].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.subheadline)
                         .foregroundStyle(LedgerStyle.ink.opacity(0.72))
                         .lineLimit(2)
