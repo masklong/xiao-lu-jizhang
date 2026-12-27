@@ -16,6 +16,7 @@ jobs:
         run: ./verify-deployment.sh
   ios:
     runs-on: macos-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: ios
@@ -25,14 +26,25 @@ jobs:
         with:
           python-version: "3.12"
       - run: brew install xcodegen
-      - name: Run tests against an isolated API on an iPhone simulator
+      - name: Boot a compatible iPhone before XCTest
         run: |
+          xcodebuild -version
+          export SDK_MAJOR=$(xcrun --sdk iphonesimulator --show-sdk-version | cut -d. -f1)
           simulator=$(xcrun simctl list devices available -j | python -c '
-          import json, sys
+          import json, os, sys
           devices = json.load(sys.stdin)["devices"]
-          print(next(item["udid"] for runtime in reversed(devices) if "iOS-" in runtime
-                     for item in devices[runtime] if item["name"].startswith("iPhone")))
+          def version(key):
+              return tuple(map(int, key.split(".iOS-")[1].split("-")))
+          versions = sorted((key for key in devices if ".iOS-" in key and
+                             17 <= version(key)[0] <= int(os.environ["SDK_MAJOR"])), key=version, reverse=True)
+          phones = [item for runtime in versions for item in devices[runtime]
+                    if item["name"].startswith("iPhone")]
+          print(phones[0]["udid"])
           ')
-          PYTHON="$(command -v python)" ./test.sh "$simulator"
+          xcrun simctl bootstatus "$simulator" -b
+          xcrun simctl list devices booted
+          echo "SIMULATOR_ID=$simulator" >> "$GITHUB_ENV"
+      - name: Run tests against an isolated API on an iPhone simulator
+        run: PYTHON="$(command -v python)" ./test.sh "$SIMULATOR_ID"
       - name: Compile unsigned release for iPhone
         run: xcodebuild -scheme FamilyLedger -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
