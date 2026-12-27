@@ -16,23 +16,28 @@ struct FamilyView: View {
     var body: some View {
         NavigationStack {
             List {
-                members
+                members.listRowBackground(LedgerRowBackground())
                 if verified, store.family?.owner == true {
-                    invitation
-                    recovery
+                    invitation.listRowBackground(LedgerRowBackground())
+                    recovery.listRowBackground(LedgerRowBackground())
                 }
-                account
+                account.listRowBackground(LedgerRowBackground())
             }
             .disabled(store.busy)
+            .listSectionSpacing(18)
             .scrollContentBackground(.hidden)
-            .background(LedgerStyle.paper)
+            .ledgerScene()
             .navigationTitle("我的家庭")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if store.busy { ProgressView() }
-                Button("完成") { dismiss() }
-                    .disabled(store.busy)
-                    .accessibilityIdentifier("family.done")
+                if store.busy {
+                    ToolbarItem(placement: .topBarLeading) { ProgressView() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .disabled(store.busy)
+                        .accessibilityIdentifier("family.done")
+                }
             }
             .task { await load() }
             .refreshable { await load() }
@@ -61,28 +66,32 @@ struct FamilyView: View {
     private var members: some View {
         Section("家庭成员") {
             if verified, let info = store.family {
+                let names = Dictionary(grouping: info.members, by: \.name)
                 ForEach(info.members) { member in
-                    HStack {
+                    HStack(spacing: 12) {
                         Image(systemName: member.owner ? "house.fill" : "person.fill")
-                            .frame(width: 36, height: 36)
-                            .foregroundStyle(LedgerStyle.forest)
-                            .background(LedgerStyle.honey.opacity(member.owner ? 1 : 0.5), in: Circle())
-                        VStack(alignment: .leading) {
-                            Text(member.name)
-                            if info.members.filter({ $0.name == member.name }).count > 1 {
+                            .font(.headline)
+                            .frame(width: 40, height: 40)
+                            .foregroundStyle(member.owner ? LedgerStyle.forest : LedgerStyle.accent)
+                            .background(member.owner ? LedgerStyle.honey : LedgerStyle.accent.opacity(0.13), in: Circle())
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(member.name).font(.headline).foregroundStyle(LedgerStyle.ink)
+                            if (names[member.name]?.count ?? 0) > 1 {
                                 Text("成员尾号 \(member.id.suffix(6))")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        if member.current { Text("我").foregroundStyle(.secondary) }
-                        Spacer()
+                        if member.current { Text("我").font(.footnote).foregroundStyle(.secondary) }
+                        Spacer(minLength: 2)
                         if member.owner {
-                            Text("创建者").font(.footnote).foregroundStyle(.secondary)
+                            Text("创建者").font(.footnote.weight(.medium)).foregroundStyle(LedgerStyle.accent)
                         } else if info.owner {
                             Button("移除", role: .destructive) { pending = .remove(member) }
                                 .buttonStyle(.borderless)
                         }
                     }
+                    .padding(.vertical, 3)
                 }
             } else if store.busy {
                 ProgressView("正在读取成员")
@@ -95,17 +104,22 @@ struct FamilyView: View {
     private var invitation: some View {
         Section {
             if current.invitePending == true {
-                Text("上次操作结果未确认，请先更新邀请码。").font(.footnote)
+                Label("上次操作结果未确认，请先更新邀请码。", systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
             } else {
-                Button(showInvite ? "隐藏邀请码" : "查看邀请码") { showInvite.toggle() }
-                    .accessibilityIdentifier("family.invite")
+                Button { showInvite.toggle() } label: {
+                    Label(showInvite ? "隐藏邀请码" : "查看邀请码", systemImage: showInvite ? "eye.slash" : "eye")
+                }
+                .accessibilityIdentifier("family.invite")
                 if showInvite { secret(current.code) }
                 ShareLink(item: "一起用小鹿记账\n家庭服务器 \(current.base.deletingLastPathComponent().absoluteString)\n邀请码 \(current.code)") {
                     Label("邀请家人", systemImage: "person.badge.plus")
                 }
             }
-            Button("更新邀请码") { pending = .invite }
+            Button("更新邀请码", systemImage: "arrow.triangle.2.circlepath") { pending = .invite }
                 .accessibilityIdentifier("family.rotateInvite")
+        } header: {
+            Text("邀请家人")
         } footer: {
             Text("仅分享给家人。持码人可以加入家庭并修改账目。")
         }
@@ -114,10 +128,16 @@ struct FamilyView: View {
     private var recovery: some View {
         Section {
             if let code = current.recoveryCode {
-                Button(showRecovery ? "隐藏恢复码" : "查看管理恢复码") { showRecovery.toggle() }
+                Button { showRecovery.toggle() } label: {
+                    Label(showRecovery ? "隐藏恢复码" : "查看管理恢复码", systemImage: showRecovery ? "eye.slash" : "lock.shield")
+                }
                 if showRecovery { secret(code) }
             }
-            Button(current.recoveryCode == nil ? "生成恢复码" : "更新恢复码") { pending = .recovery }
+            Button { pending = .recovery } label: {
+                Label(current.recoveryCode == nil ? "生成恢复码" : "更新恢复码", systemImage: "key")
+            }
+        } header: {
+            Text("管理权限")
         } footer: {
             Text("换机或退出前，请单独保存恢复码。旧设备丢失时，恢复后请立即更新恢复码。")
         }
@@ -126,6 +146,7 @@ struct FamilyView: View {
     private func secret(_ value: String) -> some View {
         Text(value)
             .font(.body.monospaced())
+            .foregroundStyle(LedgerStyle.ink)
             .textSelection(.enabled)
             .privacySensitive()
             .fixedSize(horizontal: false, vertical: true)
@@ -133,17 +154,19 @@ struct FamilyView: View {
 
     private var account: some View {
         Section {
-            Button("隐私与数据说明") { privacy = true }
+            Button("隐私与数据说明", systemImage: "hand.raised") { privacy = true }
             if current.owner != false && current.recoveryCode == nil {
                 Text("请先联网确认身份。创建者需要生成并保存管理恢复码后再退出。")
                     .font(.footnote)
             } else {
-                Button("退出此设备") { pending = .leave(current.owner == true) }
+                Button("退出此设备", systemImage: "rectangle.portrait.and.arrow.right") { pending = .leave(current.owner == true) }
                     .accessibilityIdentifier("family.leave")
             }
             if verified, let info = store.family {
-                Button(info.owner ? "注销并删除家庭账本" : "注销我的成员身份", role: .destructive) {
+                Button(role: .destructive) {
                     pending = .delete(info.owner)
+                } label: {
+                    Label(info.owner ? "注销并删除家庭账本" : "注销我的成员身份", systemImage: "trash")
                 }
                 .disabled(info.owner && info.members.count > 1)
                 .accessibilityIdentifier("family.delete")

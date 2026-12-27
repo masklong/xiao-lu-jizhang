@@ -4,15 +4,83 @@ import Charts
 extension AssetKind {
     static func tint(_ kind: String) -> Color {
         switch kind {
-        case "cash": return .green
+        case "cash": return LedgerStyle.accent
         case "bank": return .blue
         case "wallet": return .orange
         case "investment": return .indigo
-        case "receivable": return .teal
+        case "receivable": return .cyan
         case "credit": return .purple
         case "loan": return .pink
         default: return .gray
         }
+    }
+}
+
+struct AssetKindIcon: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let kind: String
+    var selected = false
+
+    var body: some View {
+        let tint = AssetKind.tint(kind)
+        let foreground = contrast == .increased ? LedgerStyle.ink : tint
+        Image(systemName: AssetKind.symbol(kind))
+            .font(.headline)
+            .foregroundStyle(selected ? LedgerStyle.forest : foreground)
+            .frame(width: 42, height: 42)
+            .background(selected ? LedgerStyle.honey : tint.opacity(0.12), in: Circle())
+            .overlay {
+                if selected { Circle().strokeBorder(LedgerStyle.ink, lineWidth: 2) }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+// 玻璃只用于操作层。大字号改为纵向排列，保留完整的操作名称。
+struct AssetActionStrip<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        LedgerGlassGroup(spacing: 6) {
+            layout { content }
+        }
+        .listRowInsets(EdgeInsets(top: 12, leading: 3, bottom: 6, trailing: 3))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+}
+
+struct AssetShortcut: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: String
+    let symbol: String
+    let id: String
+    var enabled = true
+    var compact = false
+    let action: () -> Void
+
+    var body: some View {
+        let horizontal = compact || typeSize.isAccessibilitySize
+        let layout = horizontal ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 6))
+        Button(action: action) {
+            layout {
+                Image(systemName: symbol)
+                    .font(horizontal ? .headline : .title3.weight(.semibold))
+                    .foregroundStyle(enabled ? LedgerStyle.accent : .secondary)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(enabled ? LedgerStyle.ink : .secondary)
+            }
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: horizontal ? 48 : 72)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .ledgerGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: enabled)
+        .disabled(!enabled)
+        .accessibilityIdentifier(id)
     }
 }
 
@@ -30,18 +98,20 @@ struct AssetView: View {
                 AssetCard(summary: summary, hidden: $hidden)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
-                HStack(spacing: 6) {
-                    shortcut("添加账户", "plus", "assets.add") { panel = .edit(nil) }
-                    shortcut("转账还款", "arrow.left.arrow.right", "assets.transfer") {
+                    .listRowSeparator(.hidden)
+                AssetActionStrip {
+                    AssetShortcut(title: "添加账户", symbol: "plus.circle.fill", id: "assets.add") {
+                        panel = .edit(nil)
+                    }
+                    AssetShortcut(title: "转账还款", symbol: "arrow.left.arrow.right", id: "assets.transfer",
+                                  enabled: active.count >= 2) {
                         panel = .transfer(nil)
                     }
-                    .disabled(active.count < 2)
-                    .opacity(active.count < 2 ? 0.56 : 1)
-                    shortcut("资产分析", "chart.pie.fill", "assets.analysis") { panel = .analysis }
+                    AssetShortcut(title: "资产分析", symbol: "chart.pie.fill", id: "assets.analysis") {
+                        panel = .analysis
+                    }
                 }
                 .disabled(store.busy)
-                .listRowInsets(EdgeInsets(top: 10, leading: 0, bottom: 0, trailing: 0))
-                .listRowBackground(Color.clear)
             } footer: {
                 if active.count < 2 {
                     Text("添加两个可用账户后，即可记录转账或还款。")
@@ -61,29 +131,9 @@ struct AssetView: View {
         .listSectionSpacing(12)
         .contentMargins(.top, 8, for: .scrollContent)
         .scrollContentBackground(.hidden)
-        .background(LedgerStyle.paper)
         .refreshable { await store.refresh() }
         .sheet(item: $panel) { AssetSheet(panel: $0, hidden: $hidden) }
         .reportErrors(store)
-    }
-
-    private func shortcut(_ label: String, _ symbol: String, _ id: String,
-                          action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: symbol)
-                    .font(.headline.bold())
-                    .foregroundStyle(LedgerStyle.forest)
-                    .frame(width: 36, height: 36)
-                    .background(LedgerStyle.honey, in: Circle())
-                Text(label).font(.subheadline.weight(.medium)).foregroundStyle(LedgerStyle.ink)
-            }
-            .frame(maxWidth: .infinity, minHeight: 66)
-            .padding(.vertical, 8)
-            .background(LedgerStyle.surface, in: RoundedRectangle(cornerRadius: 18))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
     }
 
     @ViewBuilder private func accountSection(_ title: String, accounts: [LedgerAccount], summary: AssetSummary) -> some View {
@@ -95,10 +145,7 @@ struct AssetView: View {
                             panel = .detail(account.id)
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: AssetKind.symbol(account.kind))
-                                    .foregroundStyle(AssetKind.tint(account.kind))
-                                    .frame(width: 40, height: 40)
-                                    .background(AssetKind.tint(account.kind).opacity(0.12), in: Circle())
+                                AssetKindIcon(kind: account.kind)
                                 ViewThatFits(in: .horizontal) {
                                     HStack {
                                         accountName(account).fixedSize()
@@ -122,7 +169,7 @@ struct AssetView: View {
                         .accessibilityIdentifier("assets.account.\(account.id)")
                     }
                 }
-                .listRowBackground(LedgerStyle.surface)
+                .listRowBackground(LedgerRowBackground())
             }
         }
     }
@@ -142,11 +189,12 @@ struct AssetView: View {
 struct AssetAmount: View {
     let balance: Decimal
     let hidden: Bool
+    var font: Font = .headline
 
     var body: some View {
         let prefix = balance < 0 ? "欠款 " : ""
         Text(hidden ? "••••••" : prefix + LedgerMoney.display(abs(balance)))
-            .font(.headline.monospacedDigit())
+            .font(font.monospacedDigit())
             .lineLimit(1)
             .minimumScaleFactor(0.5)
     }
@@ -160,11 +208,19 @@ private struct AssetCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("全家共享 · 所有账本", systemImage: "person.2.fill")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(LedgerStyle.honey)
+                Label {
+                    Text("全家共享 · 所有账本").font(.subheadline.weight(.semibold))
+                } icon: {
+                    Image(systemName: "person.2.fill")
+                        .font(.caption)
+                        .foregroundStyle(LedgerStyle.forest)
+                        .frame(width: 30, height: 30)
+                        .background(LedgerStyle.honey, in: Circle())
+                }
                 Spacer()
                 AssetVisibilityButton(hidden: $hidden)
+                    .buttonStyle(.plain)
+                    .ledgerGlass(in: Circle())
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("家庭净资产").font(.subheadline)
@@ -172,7 +228,7 @@ private struct AssetCard: View {
                     .font(.system(.largeTitle, design: .rounded, weight: .bold))
                     .accessibilityIdentifier("assets.net")
             }
-            Divider().overlay(.white.opacity(0.24))
+            Divider()
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
             layout {
                 metric("总资产", summary.assets, "assets.total")
@@ -182,15 +238,15 @@ private struct AssetCard: View {
         .lineLimit(1)
         .minimumScaleFactor(0.45)
         .padding(.horizontal, 20)
-        .padding(.top, 6)
+        .padding(.top, 12)
         .padding(.bottom, 18)
-        .foregroundStyle(.white)
-        .background(LedgerStyle.forest, in: RoundedRectangle(cornerRadius: 26))
+        .foregroundStyle(LedgerStyle.ink)
+        .ledgerHero()
     }
 
     private func metric(_ title: String, _ amount: Decimal, _ id: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.subheadline).foregroundStyle(.white.opacity(0.82))
+            Text(title).font(.subheadline)
             Text(hidden ? "••••••" : LedgerMoney.display(amount))
                 .font(.system(.title3, design: .rounded, weight: .semibold))
                 .accessibilityIdentifier(id)
@@ -211,7 +267,6 @@ struct AssetVisibilityButton: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .accessibilityIdentifier("assets.hide")
     }
 }
@@ -242,13 +297,14 @@ private struct AssetAnalysis: View {
             if hidden {
                 ContentUnavailableView("金额已隐藏", systemImage: "eye.slash",
                                        description: Text("轻点上方眼睛图标查看资产分析"))
+                    .listRowBackground(Color.clear)
             } else {
-                composition(summary)
-                trend(summary)
+                composition(summary).listRowBackground(LedgerRowBackground())
+                trend(summary).listRowBackground(LedgerRowBackground())
             }
         }
         .scrollContentBackground(.hidden)
-        .background(LedgerStyle.paper)
+        .ledgerScene()
         .navigationTitle("资产分析")
         .toolbar { ToolbarItem(placement: .topBarLeading) { AssetVisibilityButton(hidden: $hidden) } }
         .refreshable { await store.refresh() }
@@ -278,7 +334,9 @@ private struct AssetAnalysis: View {
                 .overlay {
                     VStack(spacing: 3) {
                         Text(showingDebt ? "总负债" : "总资产").font(.caption).foregroundStyle(.secondary)
-                        Text(LedgerMoney.display(total)).font(.subheadline.monospacedDigit().bold())
+                        Text(LedgerMoney.display(total))
+                            .font(.subheadline.monospacedDigit().bold())
+                            .foregroundStyle(LedgerStyle.ink)
                     }
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)

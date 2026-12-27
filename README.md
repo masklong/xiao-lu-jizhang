@@ -4,7 +4,7 @@
 
 ## 在 Mac 上运行
 
-准备 Xcode、iOS 17 或更高版本的 iPhone 模拟器、XcodeGen 和带有 scrypt 的 Python 3.12。缺少命令行依赖时可运行 `brew install xcodegen python@3.12`。
+准备 Xcode 26 或更新版本（含 iOS 26 或更新的 SDK）、iOS 17 或更高版本的 iPhone 模拟器、XcodeGen 和带有 scrypt 的 Python 3.12。缺少命令行依赖时可运行 `brew install xcodegen python@3.12`。
 
 1. 在仓库根目录启动本机服务，保留此终端窗口。停止时按 Ctrl+C。
 
@@ -24,6 +24,10 @@
 
 3. 在 Xcode 选择 FamilyLedger、iPhone 模拟器，按 ⌘R。Debug 模拟器自动填入本机地址。输入昵称，建家密钥留空，点「开启家庭账本」。点右上角家庭按钮，单独保存管理恢复码。请使用虚构测试数据。
 4. 在另一部模拟器运行同一 App，选择「加入家庭」，填写昵称和创建者提供的 20 位邀请码。返回前台或下拉刷新可同步账目。模拟器重启后仍需保持本机服务运行。
+
+## 界面与系统兼容
+
+iOS 26 及以上使用 SwiftUI 原生 Liquid Glass。顶部账本菜单、悬浮导航和主要操作会随内容变化，收支数字和图表保留高对比度的内容层。iOS 17、18 使用系统磨砂材质。界面跟随系统深浅模式及辅助功能设置。切换风格无需迁移账本或重新登录。
 
 ## 账本、资产和预算
 

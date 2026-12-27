@@ -36,6 +36,7 @@ struct AssetAccountEditor: View {
             } footer: {
                 Text("账户由所有账本共享。建议用简称，避免填写真实卡号。")
             }
+            .listRowBackground(LedgerRowBackground())
             if creating {
                 Section("账户类型") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 62))], spacing: 12) {
@@ -45,9 +46,11 @@ struct AssetAccountEditor: View {
                     }
                     .padding(.vertical, 6)
                 }
+                .listRowBackground(LedgerRowBackground())
                 Section("期初余额") {
                     AssetSignedInput(text: $opening, negative: $negative, identifier: "account.opening")
                 }
+                .listRowBackground(LedgerRowBackground())
             }
             Section {
                 Toggle("计入家庭总额", isOn: $account.included)
@@ -55,9 +58,10 @@ struct AssetAccountEditor: View {
             } footer: {
                 Text("关闭后仍可正常记账，账户余额不参与总资产、总负债和净资产计算。")
             }
+            .listRowBackground(LedgerRowBackground())
         }
         .scrollContentBackground(.hidden)
-        .background(LedgerStyle.paper)
+        .ledgerScene()
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(creating ? "添加账户" : "编辑账户")
         .toolbar {
@@ -80,12 +84,13 @@ struct AssetAccountEditor: View {
             account.kind = kind
         } label: {
             VStack(spacing: 6) {
-                Image(systemName: AssetKind.symbol(kind))
-                    .foregroundStyle(selected ? LedgerStyle.forest : AssetKind.tint(kind))
-                    .frame(width: 42, height: 42)
-                    .background(selected ? LedgerStyle.honey : AssetKind.tint(kind).opacity(0.12), in: Circle())
-                Text(AssetKind.title(kind)).font(.subheadline).foregroundStyle(LedgerStyle.ink)
+                AssetKindIcon(kind: kind, selected: selected)
+                Text(AssetKind.title(kind))
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(LedgerStyle.ink)
             }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -106,6 +111,23 @@ struct AssetAccountEditor: View {
     }
 }
 
+// 货币符号与输入值分开，保持原有的金额校验和小数键盘。
+private struct AssetMoneyField: View {
+    @Binding var text: String
+    let identifier: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("¥").foregroundStyle(LedgerStyle.accent).accessibilityHidden(true)
+            TextField("0.00", text: $text)
+                .keyboardType(.decimalPad)
+                .foregroundStyle(LedgerStyle.ink)
+                .accessibilityIdentifier(identifier)
+        }
+        .font(.system(.title2, design: .rounded, weight: .semibold).monospacedDigit())
+    }
+}
+
 private struct AssetSignedInput: View {
     @Binding var text: String
     @Binding var negative: Bool
@@ -117,10 +139,7 @@ private struct AssetSignedInput: View {
             Text("欠款").tag(true)
         }
         .pickerStyle(.segmented)
-        TextField("0.00", text: $text)
-            .keyboardType(.decimalPad)
-            .font(.title2.monospacedDigit())
-            .accessibilityIdentifier(identifier)
+        AssetMoneyField(text: $text, identifier: identifier)
         if !text.trimmed.isEmpty && AssetBalance.signed(text, negative: negative) == nil {
             Text("请输入金额，整数最多 10 位，小数最多 2 位").font(.footnote).foregroundStyle(.red)
         }
@@ -178,6 +197,7 @@ struct AssetMovementEditor: View {
                     Text(active.first { $0.id == source }?.name ?? "账户不可用")
                     LabeledContent("当前余额") { AssetAmount(balance: balance, hidden: hidden) }
                 }
+                .listRowBackground(LedgerRowBackground())
                 Section("调整后的余额") {
                     AssetSignedInput(text: $text, negative: $negative, identifier: "movement.amount")
                     if let value = movement, !hidden {
@@ -188,6 +208,7 @@ struct AssetMovementEditor: View {
                         Text("余额未变化或调整额度超限").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                .listRowBackground(LedgerRowBackground())
             } else {
                 Section {
                     accountMenu(from: true)
@@ -195,15 +216,14 @@ struct AssetMovementEditor: View {
                 } footer: {
                     Text("还款时，将信用卡或贷款设为转入账户。")
                 }
+                .listRowBackground(LedgerRowBackground())
                 Section("转账金额") {
-                    TextField("0.00", text: $text)
-                        .keyboardType(.decimalPad)
-                        .font(.title2.monospacedDigit())
-                        .accessibilityIdentifier("movement.amount")
+                    AssetMoneyField(text: $text, identifier: "movement.amount")
                     if !text.isEmpty && LedgerMoney.cents(text) == nil {
                         Text("请输入大于零的金额，整数最多 10 位，小数最多 2 位").font(.footnote).foregroundStyle(.red)
                     }
                 }
+                .listRowBackground(LedgerRowBackground())
             }
             Section {
                 DatePicker("日期", selection: $date, displayedComponents: .date)
@@ -217,9 +237,10 @@ struct AssetMovementEditor: View {
             } footer: {
                 Text("仅更新家庭账户余额，不计入账本收支，不会发起真实资金交易。")
             }
+            .listRowBackground(LedgerRowBackground())
         }
         .scrollContentBackground(.hidden)
-        .background(LedgerStyle.paper)
+        .ledgerScene()
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(balance == nil ? "转账还款" : "调整余额")
         .toolbar {
@@ -252,9 +273,13 @@ struct AssetMovementEditor: View {
             }
         } label: {
             HStack {
-                Text(from ? "转出账户" : "转入账户").foregroundStyle(LedgerStyle.ink)
+                Label(from ? "转出账户" : "转入账户",
+                      systemImage: from ? "arrow.up.right.circle" : "arrow.down.left.circle")
+                    .foregroundStyle(LedgerStyle.ink)
+                    .layoutPriority(1)
                 Spacer()
                 Text(active.first { $0.id == selected }?.name ?? "请选择账户")
+                    .multilineTextAlignment(.trailing)
                 Image(systemName: "chevron.up.chevron.down").font(.caption)
             }
         }

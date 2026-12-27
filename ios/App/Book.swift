@@ -3,6 +3,7 @@ import SwiftUI
 struct Book: View {
     @EnvironmentObject private var store: Store
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var month = Date()
     @State private var draft: EntryDraft?
     @State private var removing: Entry?
@@ -16,27 +17,30 @@ struct Book: View {
     let session: Session
 
     var body: some View {
-        VStack(spacing: 0) {
-            titleBar
+        Group {
             if store.hasLoadedEntries {
                 tabContent
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if !searchFocused {
-                    LedgerNavigation(tab: $tab, add: startEntry)
-                }
             } else if store.busy {
                 ProgressView("正在同步家庭账本")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView {
                     Label("账本尚未同步", systemImage: "arrow.triangle.2.circlepath")
                 } actions: {
                     Button("重新加载") { Task { await store.refresh() } }
+                        .ledgerPrimaryButton()
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ledgerBars {
+            titleBar
+        } dock: {
+            if store.hasLoadedEntries && !searchFocused {
+                LedgerNavigation(tab: $tab, add: startEntry)
+            }
+        }
         .foregroundStyle(LedgerStyle.ink)
-        .background(LedgerStyle.paper)
+        .ledgerScene()
         .toolbar(.hidden, for: .navigationBar)
         .task { await store.refresh() }
         .onChange(of: tab) { _, _ in closeSearch() }
@@ -81,47 +85,58 @@ struct Book: View {
     }
 
     private var titleBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Text(tab.title)
-                .font(.title2.bold())
+                .font(.system(.title2, design: .rounded, weight: .bold))
                 .lineLimit(1)
-                .minimumScaleFactor(0.72)
+                .minimumScaleFactor(0.7)
                 .layoutPriority(1)
+                .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            if let book = store.currentBook {
-                Button {
-                    searchFocused = false
-                    managingBooks = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: book.icon)
-                        Text(book.name).lineLimit(1)
-                        Image(systemName: "chevron.down").font(.caption2.bold())
+            if store.busy { ProgressView().controlSize(.small) }
+            LedgerGlassGroup {
+                HStack(spacing: 9) {
+                    if let book = store.currentBook {
+                        Button {
+                            searchFocused = false
+                            managingBooks = true
+                        } label: {
+                            HStack(spacing: 7) {
+                                if !typeSize.isAccessibilitySize {
+                                    Image(systemName: book.icon).foregroundStyle(LedgerStyle.accent)
+                                }
+                                Text(book.name).lineLimit(1).minimumScaleFactor(0.62)
+                                Image(systemName: "chevron.down").font(.caption2.bold())
+                                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .ledgerGlass(in: Capsule())
+                        .accessibilityLabel("账本管理，" + book.name)
+                        .accessibilityIdentifier("book.manage")
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 38)
-                    .background(LedgerStyle.surface, in: Capsule())
-                    .frame(minHeight: 44)
+                    Button {
+                        searchFocused = false
+                        family = true
+                    } label: {
+                        Label("家庭信息", systemImage: "person.2.fill")
+                            .labelStyle(.iconOnly)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .ledgerGlass(in: Circle())
+                    .accessibilityIdentifier("book.family")
                 }
                 .disabled(store.busy)
-                .accessibilityLabel("账本管理，" + book.name)
-                .accessibilityIdentifier("book.manage")
             }
-            if store.busy { ProgressView() }
-            Button {
-                searchFocused = false
-                family = true
-            } label: {
-                Label("家庭信息", systemImage: "person.2.fill")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
-                    .background(LedgerStyle.surface, in: Circle())
-            }
-            .disabled(store.busy)
-            .accessibilityIdentifier("book.family")
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 18)
         .padding(.vertical, 6)
     }
 
@@ -140,9 +155,11 @@ struct Book: View {
                 }
             }
             Section {
-                controls(entryCount: summary.entries.count)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                LedgerGlassGroup {
+                    controls(entryCount: summary.entries.count)
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
             }
             if summary.entries.isEmpty {
                 emptyMonth
@@ -151,8 +168,8 @@ struct Book: View {
             }
         }
         .listStyle(.insetGrouped)
-        .listSectionSpacing(12)
-        .contentMargins(.top, 8, for: .scrollContent)
+        .listSectionSpacing(10)
+        .contentMargins(.top, 12, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refresh() }
@@ -175,9 +192,10 @@ struct Book: View {
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 16)
             .frame(minHeight: 48)
-            .background(LedgerStyle.surface, in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .ledgerGlass(in: Capsule())
         .accessibilityIdentifier("book.budgetLink")
     }
 
@@ -188,7 +206,7 @@ struct Book: View {
                     .focused($searchFocused)
                     .submitLabel(.search)
                     .padding(12)
-                    .background(LedgerStyle.surface, in: RoundedRectangle(cornerRadius: 16))
+                    .ledgerGlass(in: Capsule(), interactive: false)
                     .accessibilityIdentifier("book.query")
             } else {
                 Text("收支明细").font(.headline)
@@ -211,6 +229,7 @@ struct Book: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .ledgerGlass(in: Circle())
             .accessibilityIdentifier("book.search")
         }
     }
@@ -223,9 +242,13 @@ struct Book: View {
 
     @ViewBuilder private func details(_ days: [LedgerDay]) -> some View {
         if days.isEmpty {
-            ContentUnavailableView("没有匹配的明细", systemImage: "magnifyingglass",
-                                   description: Text("换个关键词，或查看其他月份"))
-                .listRowBackground(Color.clear)
+            // 紧凑提示放到搜索栏下方，保留键盘弹出时的可读空间。
+            VStack(alignment: .leading, spacing: 5) {
+                Text("没有匹配的明细").font(.headline)
+                Text("换个关键词，或查看其他月份").font(.subheadline).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 6)
+            .listRowBackground(LedgerRowBackground())
         }
         ForEach(days) { day in
             Section {
@@ -250,7 +273,7 @@ struct Book: View {
                             .disabled(store.busy)
                     }
                 }
-                .listRowBackground(LedgerStyle.surface)
+                .listRowBackground(LedgerRowBackground())
             } header: {
                 Text(LedgerDate.dayTitle(day.id))
                     .font(.subheadline.weight(.medium))
@@ -297,7 +320,7 @@ private struct EntryRow: View {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
             layout {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(entry.category).font(.headline)
+                    Text(entry.category).font(.body.weight(.semibold))
                     Text([entry.author ?? "", account ?? "", entry.note].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.subheadline)
                         .foregroundStyle(LedgerStyle.ink.opacity(0.72))
@@ -305,7 +328,7 @@ private struct EntryRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text((entry.expense ? "−" : "+") + LedgerMoney.display(Decimal(entry.amount)))
-                    .font(.headline.monospacedDigit())
+                    .font(.system(.headline, design: .rounded, weight: .semibold).monospacedDigit())
                     .foregroundStyle(entry.expense ? LedgerStyle.ink : LedgerStyle.accent)
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)

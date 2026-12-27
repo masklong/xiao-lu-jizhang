@@ -16,6 +16,8 @@ struct EntryEditor: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @Namespace private var kindSelection
     @FocusState private var focus: Field?
     @State private var expense: Bool
     @State private var amount: String
@@ -57,25 +59,31 @@ struct EntryEditor: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
-                    HStack(spacing: 4) {
-                        kindButton(true)
-                        kindButton(false)
+                VStack(spacing: 14) {
+                    LedgerGlassGroup(spacing: 0) {
+                        HStack(spacing: 4) {
+                            kindButton(true)
+                            kindButton(false)
+                        }
+                        .animation(reducedMotion ? nil : .smooth(duration: 0.26), value: expense)
                     }
-                    .padding(4)
-                    .background(LedgerStyle.surface, in: Capsule())
+                    .padding(3)
+                    .background(LedgerStyle.ink.opacity(0.06), in: Capsule())
                     amountField
                     categoryGrid
+                        .padding(.vertical, 14)
+                        .padding(.horizontal, 8)
+                        .ledgerPanel()
                     metadata
                     if let entry = draft.entry {
                         deleteButton(entry)
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(LedgerStyle.paper)
+            .ledgerScene()
             .navigationTitle(draft.entry == nil ? "记一笔" : "编辑记录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -106,12 +114,12 @@ struct EntryEditor: View {
             }
         } label: {
             Text(isExpense ? "支出" : "收入")
-                .font(.headline)
-                .foregroundStyle(selected ? LedgerStyle.forest : LedgerStyle.ink)
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .background(selected ? LedgerStyle.honey : .clear, in: Capsule())
+                .font(.headline.weight(selected ? .bold : .medium))
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .ledgerSelection(selected, in: kindSelection)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(isExpense ? "editor.expense" : "editor.income")
     }
@@ -119,7 +127,7 @@ struct EntryEditor: View {
     private var amountField: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("¥")
+                Text("¥").foregroundStyle(LedgerStyle.accent)
                 TextField("0.00", text: $amount)
                     .keyboardType(.decimalPad)
                     .focused($focus, equals: .amount)
@@ -136,16 +144,23 @@ struct EntryEditor: View {
                     .foregroundStyle(.red)
             }
         }
-        .padding(16)
-        .background(LedgerStyle.surface, in: RoundedRectangle(cornerRadius: 20))
+        .padding(18)
+        .ledgerHero()
     }
 
     private var hideKeyboard: some View {
-        Button("收起键盘", systemImage: "keyboard.chevron.compact.down") { focus = nil }
-            .labelStyle(.iconOnly)
-            .font(.body)
-            .frame(minWidth: 36, minHeight: 40)
-            .foregroundStyle(LedgerStyle.accent)
+        Button {
+            focus = nil
+        } label: {
+            Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
+                .labelStyle(.iconOnly)
+                .font(.body)
+                .foregroundStyle(LedgerStyle.accent)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .ledgerGlass(in: Circle())
     }
 
     private var categoryGrid: some View {
@@ -160,11 +175,12 @@ struct EntryEditor: View {
                         CategoryIcon(category: name, selected: selected)
                         Text(name)
                             .font(.subheadline.weight(selected ? .bold : .regular))
-                            .foregroundStyle(LedgerStyle.ink)
+                            .foregroundStyle(selected ? LedgerStyle.accent : LedgerStyle.ink)
                     }
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("category.\(name)")
             }
@@ -243,24 +259,30 @@ struct EntryEditor: View {
             }
         }
         .padding(16)
-        .background(LedgerStyle.surface, in: RoundedRectangle(cornerRadius: 20))
+        .ledgerPanel()
     }
 
     private func deleteButton(_ entry: Entry) -> some View {
-        Button("删除记录", role: .destructive) { confirmingDeletion = true }
-            .frame(minHeight: 44)
-            .accessibilityIdentifier("editor.delete")
-            .confirmationDialog("删除后，全家都将看不到这笔记录",
-                                isPresented: $confirmingDeletion, titleVisibility: .visible) {
-                Button("确认删除", role: .destructive) {
-                    Task {
-                        await store.run {
-                            try await store.change(entry, method: "DELETE")
-                            dismiss()
-                        }
+        Button(role: .destructive) {
+            confirmingDeletion = true
+        } label: {
+            Label("删除记录", systemImage: "trash")
+                .font(.body.weight(.medium))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Capsule())
+        }
+        .accessibilityIdentifier("editor.delete")
+        .confirmationDialog("删除后，全家都将看不到这笔记录",
+                            isPresented: $confirmingDeletion, titleVisibility: .visible) {
+            Button("确认删除", role: .destructive) {
+                Task {
+                    await store.run {
+                        try await store.change(entry, method: "DELETE")
+                        dismiss()
                     }
                 }
             }
+        }
     }
 
     private func save() {

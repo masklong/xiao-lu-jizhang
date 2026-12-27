@@ -32,45 +32,36 @@ struct BudgetEditor: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text("\(draft.budget.period) · \(title)").font(.headline)
-                    HStack {
-                        Text("¥")
-                        TextField("0.00", text: $input)
-                            .keyboardType(.decimalPad)
-                            .focused($focused)
-                            .accessibilityLabel("预算金额（元）")
-                            .accessibilityIdentifier("budget.amount")
-                        if focused {
-                            Button("收起键盘", systemImage: "keyboard.chevron.compact.down") { focused = false }
-                                .labelStyle(.iconOnly)
-                                .font(.body)
-                                .frame(minWidth: 36, minHeight: 40)
-                        }
-                    }
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                    .minimumScaleFactor(0.55)
-                    .padding(16)
-                    .background(LedgerStyle.surface, in: RoundedRectangle(cornerRadius: 18))
+                VStack(alignment: .leading, spacing: 14) {
+                    amountField
                     if !input.isEmpty && LedgerMoney.cents(input) == nil {
                         Text("请输入大于零的金额，整数最多 10 位，小数最多 2 位")
                             .font(.footnote).foregroundStyle(.red)
                     }
-                    if !draft.choices.isEmpty { choices }
+                    if !draft.choices.isEmpty {
+                        choices
+                            .padding(16)
+                            .ledgerPanel()
+                    }
                     if draft.budget.revision > 0 {
-                        Button("删除预算", role: .destructive) { confirming = true }
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .accessibilityIdentifier("budget.delete")
-                            .confirmationDialog("删除这项预算不会影响流水", isPresented: $confirming, titleVisibility: .visible) {
-                                Button("确认删除", role: .destructive) { commit(deleting: true) }
-                            }
+                        Button(role: .destructive) {
+                            confirming = true
+                        } label: {
+                            Label("删除预算", systemImage: "trash")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("budget.delete")
+                        .confirmationDialog("删除这项预算不会影响流水", isPresented: $confirming, titleVisibility: .visible) {
+                            Button("确认删除", role: .destructive) { commit(deleting: true) }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
+                .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(LedgerStyle.paper)
+            .ledgerScene()
             .navigationTitle(draft.budget.revision > 0 ? "编辑预算" : "设置预算")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -92,6 +83,38 @@ struct BudgetEditor: View {
         .reportErrors(store)
     }
 
+    private var amountField: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(draft.budget.period) · \(title)").font(.headline)
+            HStack {
+                Text("¥").foregroundStyle(LedgerStyle.accent)
+                TextField("0.00", text: $input)
+                    .keyboardType(.decimalPad)
+                    .focused($focused)
+                    .accessibilityLabel("预算金额（元）")
+                    .accessibilityIdentifier("budget.amount")
+                if focused {
+                    Button {
+                        focused = false
+                    } label: {
+                        Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
+                            .labelStyle(.iconOnly)
+                            .font(.body)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .ledgerGlass(in: Circle())
+                }
+            }
+            .font(.system(.largeTitle, design: .rounded, weight: .bold))
+            .minimumScaleFactor(0.55)
+        }
+        .padding(18)
+        .foregroundStyle(LedgerStyle.ink)
+        .ledgerHero()
+    }
+
     private var choices: some View {
         let columns = Array(repeating: GridItem(.flexible()), count: typeSize.isAccessibilitySize ? 2 : 4)
         return LazyVGrid(columns: columns, spacing: 16) {
@@ -101,11 +124,14 @@ struct BudgetEditor: View {
                 } label: {
                     VStack(spacing: 5) {
                         CategoryIcon(category: name, selected: name == category)
-                        Text(name).font(.subheadline).foregroundStyle(LedgerStyle.ink)
+                        Text(name)
+                            .font(.subheadline.weight(name == category ? .semibold : .regular))
+                            .foregroundStyle(name == category ? LedgerStyle.accent : LedgerStyle.ink)
                     }
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityAddTraits(name == category ? .isSelected : [])
                 .accessibilityIdentifier("budget.choice.\(name)")
             }

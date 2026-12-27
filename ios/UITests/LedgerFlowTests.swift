@@ -68,6 +68,11 @@ final class LedgerFlowTests: XCTestCase {
     func testHouseholdLedger() throws {
         _ = try launchLocal()
         let server = app.textFields["welcome.server"]
+        capture("首次使用")
+        tap("welcome.privacy")
+        XCTAssertTrue(app.navigationBars["隐私与数据"].waitForExistence(timeout: 8))
+        capture("隐私与数据")
+        tap("完成")
         let name = app.textFields["welcome.name"]
         name.tap()
         name.typeText("Lin")
@@ -89,6 +94,7 @@ final class LedgerFlowTests: XCTestCase {
         query.tap()
         query.typeText("absent")
         XCTAssertTrue(app.staticTexts["没有匹配的明细"].waitForExistence(timeout: 5))
+        capture("明细搜索")
         tap("book.search")
         tap("book.previousMonth")
         amount("spent", "0.00")
@@ -117,9 +123,22 @@ final class LedgerFlowTests: XCTestCase {
         capture("家庭管理")
         tap("family.rotateInvite")
         tap("确认更新")
+        revealAccountActions()
         tap("family.delete")
         tap("确认注销")
         XCTAssertTrue(server.waitForExistence(timeout: 6))
+    }
+
+    // 小屏上的账户操作在家庭列表末尾，更新结束后滚动到真实可点的位置。
+    private func revealAccountActions() {
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                              object: app.buttons["family.done"])
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+        let target = app.buttons["family.delete"]
+        if !target.exists || !target.isHittable { app.swipeUp() }
+        XCTAssertTrue(target.waitForExistence(timeout: 6))
+        XCTAssertTrue(target.isHittable)
+        capture("家庭账户操作")
     }
 
     // 一名家长通过 API 创建家庭，另一台设备加入、记账，再切换为创建者恢复测试。
@@ -165,6 +184,7 @@ final class LedgerFlowTests: XCTestCase {
         tap("book.family")
         tap("移除")
         tap("确认移除")
+        revealAccountActions()
         let delete = app.buttons["family.delete"]
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: delete)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 8), .completed)
@@ -198,6 +218,7 @@ final class LedgerFlowTests: XCTestCase {
         tap("book.manage")
         tap("books.add")
         tap("books.icon.旅行")
+        capture("新建账本")
         tap("books.save")
         let trip = row("books.choose.", named: "旅行账本")
         XCTAssertTrue(trip.waitForExistence(timeout: 6))
@@ -213,6 +234,7 @@ final class LedgerFlowTests: XCTestCase {
         tap("budget.add")
         tap("budget.choice.餐饮")
         fill("budget.amount", "20")
+        capture("分类预算编辑")
         tap("budget.save")
         XCTAssertTrue(app.buttons["budget.category.餐饮"].waitForExistence(timeout: 6))
         capture("预算管家")
@@ -286,11 +308,13 @@ final class LedgerFlowTests: XCTestCase {
         tap("account.kind.credit")
         fill("account.name", "Card")
         fill("account.opening", "80")
+        capture("添加信用卡")
         tap("account.save")
         amount("assets.net", "420.00")
         amount("assets.debt", "80.00")
         tap("assets.transfer")
         fill("movement.amount", "20")
+        capture("记录转账")
         tap("movement.save")
         amount("assets.total", "480.00")
         amount("assets.debt", "60.00")
@@ -307,6 +331,7 @@ final class LedgerFlowTests: XCTestCase {
         wallet.tap()
         tap("account.adjust")
         fill("movement.amount", "490")
+        capture("余额调整")
         tap("movement.save")
         amount("account.balance", "490.00")
         capture("账户变动记录")

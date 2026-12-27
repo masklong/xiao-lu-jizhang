@@ -2,35 +2,38 @@ import SwiftUI
 
 struct MonthlyCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var month: Date
     let summary: LedgerSummary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 6) {
                 Text(LedgerDate.monthTitle(month))
                     .font(.headline.monospacedDigit())
                     .accessibilityIdentifier("book.month")
-                Spacer()
-                monthButton(-1)
-                monthButton(1)
+                Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    monthButton(-1)
+                    Divider().frame(height: 15)
+                    monthButton(1)
+                }
+                .ledgerGlass(in: Capsule(), interactive: false)
             }
-            // 普通金额按原字号排版，空间不足先隐藏插画，金额独占整行后才允许缩小。
+            // 金额优先保留原始字号，宽度不足时移除图形，再给长金额缩放空间。
             ViewThatFits(in: .horizontal) {
                 if !typeSize.isAccessibilitySize {
                     HStack(spacing: 8) {
                         spending.fixedSize()
                         Spacer(minLength: 0)
-                        Hillside()
-                            .frame(width: 126, height: 78)
-                            .accessibilityHidden(true)
+                        FamilyEmblem().frame(width: 83, height: 70).accessibilityHidden(true)
                     }
                 }
                 spending
-                    .frame(maxWidth: .infinity, minHeight: 78, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Divider().overlay(.white.opacity(0.24))
+            Divider().overlay(LedgerStyle.ink.opacity(0.08))
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
             layout {
                 metric("收入", amount: summary.income, id: "book.income")
@@ -38,21 +41,24 @@ struct MonthlyCard: View {
             }
         }
         .lineLimit(1)
-        .minimumScaleFactor(0.45)
+        .minimumScaleFactor(0.48)
         .padding(.horizontal, 20)
-        .padding(.top, 8)
+        .padding(.top, 13)
         .padding(.bottom, 20)
-        .foregroundStyle(.white)
-        .background(LedgerStyle.forest, in: RoundedRectangle(cornerRadius: 26))
+        .foregroundStyle(LedgerStyle.ink)
+        .ledgerHero()
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: summary.spent)
     }
 
     private var spending: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             Text("本月支出")
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.82))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(LedgerStyle.ink.opacity(0.75))
             Text(LedgerMoney.display(summary.spent))
                 .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
                 .accessibilityIdentifier("book.spent")
         }
     }
@@ -64,11 +70,9 @@ struct MonthlyCard: View {
         } label: {
             Label(step < 0 ? "上个月" : "下个月", systemImage: step < 0 ? "chevron.left" : "chevron.right")
                 .labelStyle(.iconOnly)
-                .font(.subheadline.weight(.bold))
-                .frame(width: 32, height: 32)
-                .background(.white.opacity(0.12), in: Circle())
+                .font(.subheadline.weight(.semibold))
                 .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(next == nil)
@@ -77,45 +81,43 @@ struct MonthlyCard: View {
 
     private func metric(_ title: String, amount: Decimal, id: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.subheadline).foregroundStyle(.white.opacity(0.82))
+            Text(title).font(.subheadline).foregroundStyle(LedgerStyle.ink.opacity(0.75))
             Text(LedgerMoney.display(amount))
                 .font(.system(.title3, design: .rounded, weight: .semibold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
                 .accessibilityIdentifier(id)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-// 用同一套坐标描画山丘和小屋，长金额或大字体优先保留数字空间。
-private struct Hillside: View {
+// 家庭标记属于内容插图，不让它和可交互的月份按钮一起合并。
+private struct FamilyEmblem: View {
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        Canvas { context, size in
-            let scale = min(size.width / 126, size.height / 78)
-            guard scale > 0.5 else { return }
-            context.translateBy(x: size.width - 126 * scale, y: size.height - 78 * scale)
-            context.scaleBy(x: scale, y: scale)
-            let mint = Color(red: 0.59, green: 0.83, blue: 0.68)
-            let tea = Color(red: 0.27, green: 0.59, blue: 0.43)
-            context.fill(Path(ellipseIn: CGRect(x: 83, y: 2, width: 29, height: 29)), with: .color(LedgerStyle.honey))
-            var house = Path()
-            house.addLines([CGPoint(x: 42, y: 36), CGPoint(x: 62, y: 18), CGPoint(x: 82, y: 36),
-                            CGPoint(x: 82, y: 61), CGPoint(x: 42, y: 61)])
-            context.fill(house, with: .color(Color(red: 1, green: 0.96, blue: 0.83)))
-            var roof = Path()
-            roof.addLines([CGPoint(x: 37, y: 36), CGPoint(x: 62, y: 14), CGPoint(x: 87, y: 36)])
-            context.stroke(roof, with: .color(.orange), style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
-            context.fill(Path(roundedRect: CGRect(x: 57, y: 36, width: 11, height: 19), cornerRadius: 5),
-                         with: .color(LedgerStyle.forest))
-            context.fill(Path(ellipseIn: CGRect(x: 17, y: 28, width: 15, height: 30)), with: .color(mint))
-            context.fill(Path(CGRect(x: 23, y: 45, width: 3, height: 20)), with: .color(tea))
-            var far = Path()
-            far.move(to: CGPoint(x: 11, y: 72))
-            far.addQuadCurve(to: CGPoint(x: 124, y: 72), control: CGPoint(x: 99, y: 13))
-            context.fill(far, with: .color(tea))
-            var near = Path()
-            near.move(to: CGPoint(x: 0, y: 72))
-            near.addQuadCurve(to: CGPoint(x: 102, y: 72), control: CGPoint(x: 36, y: 34))
-            context.fill(near, with: .color(mint))
+        ZStack {
+            Circle()
+                .fill(LinearGradient(colors: [.white.opacity(0.80), LedgerStyle.honey, .orange],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay(Circle().strokeBorder(.white.opacity(0.65), lineWidth: 1))
+                .frame(width: 33, height: 33)
+                .offset(x: 20, y: -14)
+            Image(systemName: "house.fill")
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(LinearGradient(colors: [scheme == .dark ? .white : Color(red: 0.12, green: 0.84, blue: 0.77),
+                                                         scheme == .dark ? LedgerStyle.accent : LedgerStyle.action,
+                                                         Color(red: 0.02, green: 0.38, blue: 0.59)],
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+                .shadow(color: LedgerStyle.action.opacity(0.26), radius: 6, y: 6)
+                .frame(width: 59, height: 55)
+                .offset(x: -5, y: 5)
+            Image(systemName: "sparkle")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(.white)
+                .offset(x: -25, y: -19)
         }
     }
 }

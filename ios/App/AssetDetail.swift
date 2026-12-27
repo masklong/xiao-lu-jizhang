@@ -26,12 +26,15 @@ struct AssetDetail: View {
                     }
                     .foregroundStyle(.secondary)
                 }
+                .listRowBackground(LedgerRowBackground())
             } else {
                 ContentUnavailableView("账户已删除", systemImage: "wallet.pass.fill")
+                    .listRowBackground(Color.clear)
             }
         }
+        .listSectionSpacing(16)
         .scrollContentBackground(.hidden)
-        .background(LedgerStyle.paper)
+        .ledgerScene()
         .navigationTitle(account?.name ?? "账户详情")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -50,38 +53,51 @@ struct AssetDetail: View {
 
     private func header(_ account: LedgerAccount, balance: Decimal) -> some View {
         Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Label(AssetKind.title(account.kind), systemImage: AssetKind.symbol(account.kind))
-                    .foregroundStyle(LedgerStyle.honey)
-                AssetAmount(balance: balance, hidden: hidden)
-                    .accessibilityIdentifier("account.balance")
-                Text(account.included ? "计入家庭总额" : "不计入家庭总额")
-                    .font(.caption)
-            }
-            .padding(.vertical, 8)
-            .foregroundStyle(.white)
-            .listRowBackground(LedgerStyle.forest)
-            if !account.archived {
-                HStack {
-                    Button("调整余额") { editor = .adjustment(account, balance) }
-                        .accessibilityIdentifier("account.adjust")
-                    Spacer()
-                    Button("转账还款") { editor = .transfer(account) }
-                        .disabled(!store.accounts.contains { !$0.archived && $0.id != id })
-                        .accessibilityIdentifier("account.transfer")
+            HStack(spacing: 12) {
+                AssetKindIcon(kind: account.kind)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(AssetKind.title(account.kind)).font(.subheadline.weight(.medium))
+                    AssetAmount(balance: balance, hidden: hidden,
+                                font: .system(.title, design: .rounded, weight: .bold))
+                        .accessibilityIdentifier("account.balance")
+                    Text(account.included ? "计入家庭总额" : "不计入家庭总额")
+                        .font(.caption)
                 }
-                .buttonStyle(.borderless)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
+            .foregroundStyle(LedgerStyle.ink)
+            .ledgerHero()
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            if !account.archived {
+                AssetActionStrip {
+                    AssetShortcut(title: "调整余额", symbol: "slider.horizontal.3",
+                                  id: "account.adjust", compact: true) {
+                        editor = .adjustment(account, balance)
+                    }
+                    AssetShortcut(title: "转账还款", symbol: "arrow.left.arrow.right",
+                                  id: "account.transfer",
+                                  enabled: store.accounts.contains { !$0.archived && $0.id != id },
+                                  compact: true) {
+                        editor = .transfer(account)
+                    }
+                }
             }
         }
     }
 
     private func actions(_ account: LedgerAccount, balance: Decimal, canDelete: Bool) -> some View {
         Section {
-            Button("编辑账户") { editor = .edit(account) }
+            Button("编辑账户", systemImage: "pencil") { editor = .edit(account) }
                 .accessibilityIdentifier("account.edit")
-            Button(account.archived ? "恢复账户" : "归档账户") { pending = .archive(account) }
-                .accessibilityIdentifier(account.archived ? "account.restore" : "account.archive")
-            Button("删除账户", role: .destructive) { pending = .delete(account) }
+            Button(account.archived ? "恢复账户" : "归档账户",
+                   systemImage: account.archived ? "arrow.uturn.backward" : "archivebox") {
+                pending = .archive(account)
+            }
+            .accessibilityIdentifier(account.archived ? "account.restore" : "account.archive")
+            Button("删除账户", systemImage: "trash", role: .destructive) { pending = .delete(account) }
                 .disabled(!canDelete)
                 .accessibilityIdentifier("account.delete")
         } footer: {
@@ -91,6 +107,7 @@ struct AssetDetail: View {
                 Text("删除账户也会移除期初余额。")
             }
         }
+        .listRowBackground(LedgerRowBackground())
     }
 
     private func row(_ item: AssetActivity) -> some View {
@@ -101,6 +118,7 @@ struct AssetDetail: View {
                 let sign = item.amount > 0 ? "+" : "−"
                 Text(hidden ? "••••••" : sign + LedgerMoney.display(abs(item.amount)))
                     .font(.headline.monospacedDigit())
+                    .foregroundStyle(item.amount > 0 && !hidden ? LedgerStyle.accent : LedgerStyle.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
                     .layoutPriority(1)
