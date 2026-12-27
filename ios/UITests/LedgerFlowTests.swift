@@ -51,6 +51,20 @@ final class LedgerFlowTests: XCTestCase {
         return try XCTUnwrap(URL(string: address))
     }
 
+    // 登录后要先完成认证和首份家庭快照两次请求，首次渲染也可能等待模拟器冷启动。
+    // 先检查首页就绪或明确报错，再按原有的金额断言校验实际数据。
+    private func waitForLedger(file: StaticString = #filePath, line: UInt = #line) {
+        let ready = app.buttons["book.add"]
+        let alert = app.alerts.firstMatch
+        let initialSync = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            ready.exists || alert.exists
+        }, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [initialSync], timeout: 40), .completed,
+                       "认证后未进入家庭账本", file: file, line: line)
+        XCTAssertFalse(alert.exists, "同步时出现错误提示", file: file, line: line)
+        XCTAssertTrue(ready.isEnabled, "首页尚未就绪", file: file, line: line)
+    }
+
     func testHouseholdLedger() throws {
         _ = try launchLocal()
         let server = app.textFields["welcome.server"]
@@ -58,6 +72,7 @@ final class LedgerFlowTests: XCTestCase {
         name.tap()
         name.typeText("Lin")
         tap("welcome.submit")
+        waitForLedger()
         amount("spent", "0.00")
         addEntry("12.30", income: false)
         amount("spent", "12.30")
@@ -83,6 +98,7 @@ final class LedgerFlowTests: XCTestCase {
         // 重新启动后必须从钥匙串恢复登录并读取服务器的数据。
         app.terminate()
         app.launch()
+        waitForLedger()
         amount("balance", "87.70")
         let expense = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'entry.' AND label CONTAINS '餐饮'")).firstMatch
         XCTAssertTrue(expense.waitForExistence(timeout: 5))
@@ -130,6 +146,7 @@ final class LedgerFlowTests: XCTestCase {
         code.tap()
         code.typeText(access.code.lowercased())
         tap("welcome.submit")
+        waitForLedger()
         amount("spent", "0.00")
         addEntry("7.01", income: false)
         amount("spent", "7.01")
@@ -143,6 +160,7 @@ final class LedgerFlowTests: XCTestCase {
         recovery.tap()
         recovery.typeText(access.recoveryCode.lowercased())
         tap("welcome.submit")
+        waitForLedger()
         amount("spent", "7.01")
         tap("book.family")
         tap("移除")
@@ -166,6 +184,7 @@ final class LedgerFlowTests: XCTestCase {
         _ = try launchLocal()
         fill("welcome.name", "Lin")
         tap("welcome.submit")
+        waitForLedger()
         amount("spent", "0.00")
     }
 
@@ -244,6 +263,7 @@ final class LedgerFlowTests: XCTestCase {
         trip.tap()
         app.terminate()
         app.launch()
+        waitForLedger()
         amount("spent", "27.50")
         tap("book.manage")
         row("books.edit.", named: "旅行账本").tap()
