@@ -122,8 +122,9 @@ struct Welcome: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                header
+            VStack(alignment: .leading, spacing: focus == nil ? 22 : 12) {
+                // 小屏键盘弹起后给昵称、访问码和目标地址留出空间。
+                if focus == nil { header }
                 modeSelector
                     .onChange(of: mode) { _, _ in
                         focus = nil
@@ -144,7 +145,7 @@ struct Welcome: View {
             }
             .frame(maxWidth: 460)
             .padding(.horizontal, 22)
-            .padding(.top, 32)
+            .padding(.top, focus == nil ? 32 : 8)
             .padding(.bottom, 18)
             .frame(maxWidth: .infinity)
             if focus == nil { actions }
@@ -376,6 +377,10 @@ struct Welcome: View {
                 .onSubmit { focus = nil }
                 .accessibilityIdentifier(id)
         }
+        .task(id: codeIssue) {
+            // 旧服务拒绝后才插入密钥框。等控件挂载再定位，避免把焦点交给禁用中的表单。
+            if codeIssue != nil && !store.busy { focus = .code }
+        }
         if mode != .create, let message = codeIssue ?? input.hint {
             Text(message).font(.footnote).lineSpacing(3)
                 .foregroundStyle(codeIssue == nil ? LedgerStyle.secondary : LedgerStyle.coral)
@@ -442,7 +447,6 @@ struct Welcome: View {
                     } else {
                         codeIssue = failure.message
                     }
-                    focus = .code
                 }
             }
         }
