@@ -40,6 +40,7 @@ private struct EditorActions: ViewModifier {
                                 Text("保存").fontWeight(.semibold).opacity(waiting ? 0 : 1)
                                 if waiting { ProgressView().controlSize(.small) }
                             }
+                            .ledgerMotion(.feedback, value: waiting)
                         }
                         .accessibilityLabel(waiting ? "正在保存" : "保存")
                         .disabled(busy || !canSave)
@@ -95,7 +96,7 @@ struct HideKeyboardButton: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .ledgerPress()
         .background(LedgerStyle.sky, in: Circle())
     }
 }
@@ -125,7 +126,6 @@ struct EditorAmountField: View {
 
 struct EditorCategoryGrid: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let editor: AmountEditor
     let choices: [String]
     @Binding var selection: String
@@ -137,7 +137,7 @@ struct EditorCategoryGrid: View {
             ForEach(choices, id: \.self) { name in
                 let selected = selection == name
                 Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { selection = name }
+                    selection = name
                 } label: {
                     VStack(spacing: 6) {
                         CategoryIcon(category: name, selected: selected)
@@ -149,7 +149,7 @@ struct EditorCategoryGrid: View {
                                         .foregroundStyle(.white, LedgerStyle.action)
                                         .background(.white, in: Circle())
                                         .offset(x: 2, y: 1)
-                                        .transition(.scale.combined(with: .opacity))
+                                        .transition(.ledgerCheck)
                                 }
                             }
                         Text(name)
@@ -159,7 +159,8 @@ struct EditorCategoryGrid: View {
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .ledgerPress()
+                .ledgerMotion(.selection, value: selected)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier(prefix + name)
             }

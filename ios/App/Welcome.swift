@@ -120,7 +120,24 @@ struct Welcome: View {
         }
     }
 
+    // 只响应表单结构变化，输入和键盘拖动沿用系统节奏。
+    private struct FieldLayout: Equatable {
+        let mode: AccessMode
+        let showKey, keyRequired, serverEditable, showInvitation: Bool
+        let showNameIssue, showAddressIssue, showCodeIssue: Bool
+    }
+
+    private var nameTooLong: Bool { name.trimmed.unicodeScalars.count > 32 }
+
+    private var fieldLayout: FieldLayout {
+        let input = input
+        return FieldLayout(mode: mode, showKey: showKey, keyRequired: keyRequired, serverEditable: serverEditable,
+                           showInvitation: input.invitedServer != nil, showNameIssue: nameTooLong,
+                           showAddressIssue: addressIssue != nil, showCodeIssue: codeIssue != nil || input.hint != nil)
+    }
+
     var body: some View {
+        let layout = fieldLayout
         ScrollView {
             VStack(alignment: .leading, spacing: focus == nil ? 22 : 12) {
                 // 小屏键盘弹起后给昵称、访问码和目标地址留出空间。
@@ -134,21 +151,25 @@ struct Welcome: View {
                         approvedServer = nil
                     }
 
-                VStack(alignment: .leading, spacing: 16) { fields }
-                    .padding(18)
-                    .ledgerPanel(radius: 22)
-                if mode == .recover {
-                    Text("仅限创建者。恢复后，旧设备会退出，原邀请码会失效。已加入的家人不受影响。")
-                        .font(.subheadline).lineSpacing(4)
-                        .foregroundStyle(LedgerStyle.secondary)
+                VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 16) { fields }
+                        .padding(18)
+                        .ledgerPanel(radius: 22)
+                    if mode == .recover {
+                        Text("仅限创建者。恢复后，旧设备会退出，原邀请码会失效。已加入的家人不受影响。")
+                            .font(.subheadline).lineSpacing(4)
+                            .foregroundStyle(LedgerStyle.secondary)
+                            .transition(.ledgerReveal)
+                    }
                 }
+                .ledgerMotion(value: layout)
             }
             .frame(maxWidth: 460)
             .padding(.horizontal, 22)
             .padding(.top, focus == nil ? 32 : 8)
             .padding(.bottom, 18)
             .frame(maxWidth: .infinity)
-            if focus == nil { actions }
+            if focus == nil { actions.ledgerMotion(value: layout) }
         }
         .scrollDismissesKeyboard(.interactively)
         .clipped()
@@ -226,14 +247,18 @@ struct Welcome: View {
     private var actions: some View {
         VStack(spacing: 6) {
             Button(action: submit) {
-                Group {
-                    if store.slowOperation { ProgressView().accessibilityLabel("正在连接家庭服务器") }
-                    else { Text(mode.action).font(.headline) }
+                ZStack {
+                    Text(mode.action).font(.headline)
+                        .ledgerReplacement(mode)
+                        .opacity(store.slowOperation ? 0 : 1)
+                    if store.slowOperation { ProgressView() }
                 }
                 .frame(maxWidth: .infinity)
+                .ledgerMotion(.feedback, value: store.slowOperation)
             }
             .ledgerPrimaryButton()
             .disabled(!ready)
+            .accessibilityLabel(store.slowOperation ? "正在连接家庭服务器" : mode.action)
             .accessibilityIdentifier("welcome.submit")
             if focus == nil {
                 let row = typeSize.ledgerRow(spacing: 16)
@@ -271,7 +296,7 @@ struct Welcome: View {
                     .onSubmit { focus = mode == .join || showKey ? .code : nil }
                     .accessibilityIdentifier("welcome.name")
             }
-            if name.trimmed.unicodeScalars.count > 32 {
+            if nameTooLong {
                 Text("昵称最多 32\u{00A0}个字符").font(.footnote).foregroundStyle(.red)
             }
         }
@@ -296,8 +321,9 @@ struct Welcome: View {
                     HStack(spacing: 12) {
                         Image(systemName: "key").frame(width: 24)
                         Text(showKey ? "清除并收起密钥" : "我有建家密钥")
+                            .ledgerReplacement(showKey)
                         Spacer()
-                        Image(systemName: showKey ? "chevron.up" : "chevron.down").font(.caption.bold())
+                        LedgerChevron(expanded: showKey).font(.caption.bold())
                     }
                     .font(.subheadline.weight(.medium))
                     .frame(minHeight: 44)
@@ -322,12 +348,14 @@ struct Welcome: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(approved ? "将加入这台家庭服务器" : "邀请来自另一台服务器，请先向家人核对地址。")
                     .font(.footnote).foregroundStyle(LedgerStyle.secondary)
+                    .ledgerReplacement(approved)
                 Text(verbatim: server.deletingLastPathComponent().absoluteString)
                     .font(.subheadline).fixedSize(horizontal: false, vertical: true)
                 Button(approved ? "取消使用邀请地址" : "使用邀请地址") {
                     approvedServer = approved ? nil : server
                 }
                 .frame(minHeight: 44)
+                .ledgerReplacement(approved)
                 .accessibilityIdentifier("welcome.invitedServer")
             }
         } else if !serverEditable, mode != .create || showKey {
@@ -377,6 +405,8 @@ struct Welcome: View {
                 .onSubmit { focus = nil }
                 .accessibilityIdentifier(id)
         }
+        // 凭据切换或收起时立即移除旧输入框，不保留离场副本。
+        .transition(.asymmetric(insertion: .opacity, removal: .identity))
         .task(id: codeIssue) {
             // 旧服务拒绝后才插入密钥框。等控件挂载再定位，避免把焦点交给禁用中的表单。
             if codeIssue != nil && !store.busy { focus = .code }

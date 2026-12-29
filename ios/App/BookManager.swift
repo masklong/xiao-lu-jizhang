@@ -3,6 +3,7 @@ import SwiftUI
 struct BookManager: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editing: LedgerBook?
     @State private var showArchived = false
     @AppStorage(LedgerPreferences.amountPrivacyKey) private var hidden = false
@@ -11,7 +12,8 @@ struct BookManager: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                // 只为可见账本计算月度收支，避免展开归档时同时创建全部卡片。
+                LazyVStack(alignment: .leading, spacing: 14) {
                     Text("\(LedgerDate.monthTitle(month)) · 家庭共享")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(LedgerStyle.secondary)
@@ -34,12 +36,15 @@ struct BookManager: View {
                     let archived = store.books.filter(\.archived)
                     if !archived.isEmpty {
                         Button {
-                            showArchived.toggle()
+                            withAnimation(LedgerMotion.reveal.animation(reduceMotion: reduceMotion)) {
+                                showArchived.toggle()
+                            }
                         } label: {
                             HStack {
                                 Label("已归档（\(archived.count)）", systemImage: "archivebox")
+                                    .ledgerReplacement(archived.count)
                                 Spacer()
-                                Image(systemName: showArchived ? "chevron.up" : "chevron.down")
+                                LedgerChevron(expanded: showArchived)
                             }
                             .font(.subheadline.weight(.medium))
                             .frame(minHeight: 44)
@@ -50,6 +55,7 @@ struct BookManager: View {
                         if showArchived {
                             ForEach(archived) { book in
                                 card(book, entries: records[book.id] ?? [])
+                                    .transition(.ledgerReveal)
                             }
                         }
                     }
@@ -89,9 +95,10 @@ struct BookManager: View {
                     BookCover(symbol: book.icon, selected: selected)
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 6) {
-                            Text(book.name).font(.headline)
+                            Text(book.name).font(.headline).ledgerReplacement(book.name)
                             if selected {
                                 Image(systemName: "checkmark.circle.fill").foregroundStyle(LedgerStyle.accent)
+                                    .transition(.ledgerCheck)
                                     .accessibilityLabel("当前账本")
                             }
                         }
@@ -105,7 +112,7 @@ struct BookManager: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .ledgerPress()
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityHint(book.archived ? "打开编辑，可恢复此账本" : "")
             .accessibilityIdentifier("books.choose." + book.id)
@@ -115,7 +122,7 @@ struct BookManager: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .ledgerPress()
             .background(selected ? LedgerStyle.surface : LedgerStyle.sky, in: Circle())
             .accessibilityLabel("管理" + book.name)
             .accessibilityIdentifier("books.edit." + book.id)
@@ -124,6 +131,7 @@ struct BookManager: View {
         .foregroundStyle(LedgerStyle.ink)
         .background(selected ? LedgerStyle.sky : LedgerStyle.surface,
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .ledgerMotion(.selection, value: selected)
     }
 
     @ViewBuilder private func metrics(_ summary: LedgerSummary) -> some View {
@@ -136,6 +144,7 @@ struct BookManager: View {
             Text(title).font(.caption).foregroundStyle(LedgerStyle.secondary)
             Text(hidden ? "••••" : LedgerMoney.display(cents))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
+                .ledgerNumber(hidden ? nil : cents)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
         }
@@ -153,6 +162,7 @@ private struct BookCover: View {
         Image(systemName: symbol)
             .font(.title3)
             .foregroundStyle(selected ? LedgerStyle.forest : LedgerStyle.ink)
+            .ledgerSymbol(symbol)
             .padding(.leading, 4)
             .frame(width: 52, height: 68)
             .background(color, in: shape)
@@ -243,43 +253,55 @@ private struct BookEditor: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if stale {
-                        changedElsewhere(latest)
-                    }
-                    HStack(spacing: 14) {
-                        BookCover(symbol: draft.icon, selected: true)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text("账本名称").font(.subheadline).foregroundStyle(LedgerStyle.secondary)
-                            TextField(book.revision == 0 ? "输入名称或选择下方封面" : "输入账本名称",
-                                      text: Binding(get: { draft.name }, set: { draft.rename($0) }))
-                                .font(.headline)
-                                .submitLabel(.done)
-                                .frame(minHeight: 44)
-                                .accessibilityIdentifier("books.name")
+                    VStack(alignment: .leading, spacing: 18) {
+                        if stale {
+                            changedElsewhere(latest)
+                                .transition(.ledgerReveal)
                         }
-                    }
-                    .padding(16)
-                    .ledgerPanel()
-                    if let duplicate {
-                        Text(duplicate.archived ? "同名账本已归档，可从「已归档」恢复，或换一个名称。" : "已有同名账本，请换一个名称。")
-                            .font(.footnote).foregroundStyle(.red)
-                    } else if !name.isEmpty && !name.validName {
-                        Text("名称最多 32 个字符。").font(.footnote).foregroundStyle(.red)
-                    } else if book.primary {
-                        Text("主账本可以更名，不能归档或删除。").font(.footnote).foregroundStyle(LedgerStyle.secondary)
-                    }
-                    covers
-                    if book.revision > 0 && !stale {
-                        if draft.changed {
-                            Button("还原本次修改", systemImage: "arrow.uturn.backward") {
-                                draft = BookDraft(book)
+                        HStack(spacing: 14) {
+                            BookCover(symbol: draft.icon, selected: true)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text("账本名称").font(.subheadline).foregroundStyle(LedgerStyle.secondary)
+                                TextField(book.revision == 0 ? "输入名称或选择下方封面" : "输入账本名称",
+                                          text: Binding(get: { draft.name }, set: { draft.rename($0) }))
+                                    .font(.headline)
+                                    .submitLabel(.done)
+                                    .frame(minHeight: 44)
+                                    .accessibilityIdentifier("books.name")
                             }
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("books.reset")
-                        } else if !book.primary {
-                            management
+                        }
+                        .padding(16)
+                        .ledgerPanel()
+                        if let duplicate {
+                            Text(duplicate.archived ? "同名账本已归档，可从「已归档」恢复，或换一个名称。" : "已有同名账本，请换一个名称。")
+                                .font(.footnote).foregroundStyle(.red)
+                        } else if !name.isEmpty && !name.validName {
+                            Text("名称最多 32 个字符。").font(.footnote).foregroundStyle(.red)
+                        } else if book.primary {
+                            Text("主账本可以更名，不能归档或删除。").font(.footnote).foregroundStyle(LedgerStyle.secondary)
                         }
                     }
+                    .ledgerMotion(value: stale)
+                    .ledgerMotion(.feedback, value: duplicate?.id)
+                    .ledgerMotion(.feedback, value: !name.isEmpty && !name.validName)
+
+                    VStack(alignment: .leading, spacing: 18) {
+                        covers
+                        if book.revision > 0 && !stale {
+                            if draft.changed {
+                                Button("还原本次修改", systemImage: "arrow.uturn.backward") {
+                                    draft = BookDraft(book)
+                                }
+                                .frame(minHeight: 44)
+                                .transition(.ledgerReveal)
+                                .accessibilityIdentifier("books.reset")
+                            } else if !book.primary {
+                                management.transition(.ledgerReveal)
+                            }
+                        }
+                    }
+                    .ledgerMotion(.feedback, value: draft.changed)
+                    .ledgerMotion(value: stale)
                 }
                 .foregroundStyle(LedgerStyle.ink)
                 .padding(18)
@@ -343,6 +365,7 @@ private struct BookEditor: View {
                                             .foregroundStyle(.white, LedgerStyle.action)
                                             .background(.white, in: Circle())
                                             .offset(x: 2, y: 1)
+                                            .transition(.ledgerCheck)
                                             .accessibilityHidden(true)
                                     }
                                 }
@@ -350,8 +373,9 @@ private struct BookEditor: View {
                         }
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
+                        .ledgerMotion(.selection, value: selected)
                     }
-                    .buttonStyle(.plain)
+                    .ledgerPress()
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("books.icon." + title)
                 }

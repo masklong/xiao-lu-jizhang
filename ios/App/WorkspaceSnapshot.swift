@@ -11,6 +11,16 @@ final class WorkspaceSnapshot {
     lazy var budgetsByBook = Dictionary(grouping: value.budgets, by: \.bookId)
     lazy var assets = AssetSummary(accounts: value.accounts, entries: value.entries, movements: value.movements)
     private var month: (book: String, summary: LedgerSummary)?
+    private var activity: (accountID: String, history: [AssetActivity])?
+
+    // 仅缓存最近查看的账户。切换隐私或弹出确认框时复用，快照变化后重新计算。
+    func accountHistory(for account: LedgerAccount) -> [AssetActivity] {
+        if let activity, activity.accountID == account.id { return activity.history }
+        let history = AssetActivity.history(for: account, entries: value.entries, movements: value.movements,
+                                            books: value.books, accounts: value.accounts)
+        activity = (account.id, history)
+        return history
+    }
 
     func summary(for book: String, month date: Date) -> LedgerSummary {
         if let month, month.book == book, month.summary.monthKey == LedgerDate.monthKey(date) { return month.summary }

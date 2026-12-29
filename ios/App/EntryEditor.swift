@@ -69,16 +69,29 @@ struct EntryEditor: View {
                                 metadata.id("links")
                                 if let entry = draft.entry, !blocked, !changed { deleteButton(entry) }
                             }
+                            // 离散变更联动下方字段，键盘和光标仍由系统控制。
+                            .ledgerMotion(.change, value: form.expense)
+                            .ledgerMotion(.feedback, value: draft.entry != nil && !blocked && !changed)
                             .disabled(pending != nil)
                             .padding(.horizontal, 18)
                             .padding(.vertical, 12)
                         }
                         .scrollDismissesKeyboard(.interactively)
-                        .safeAreaInset(edge: .top, spacing: 0) { status(invalidLink, proxy: proxy) }
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            VStack(spacing: 0) {
+                                status(invalidLink, proxy: proxy).transition(.ledgerReveal)
+                            }
+                            .ledgerMotion(.feedback, value: verifying)
+                            .ledgerMotion(.feedback, value: pending != nil || retired || conflicted)
+                            .ledgerMotion(.feedback, value: invalidLink ?? feedback)
+                            .ledgerMotion(.feedback, value: draft.template != nil && form.amount.isEmpty)
+                            .ledgerMotion(.feedback, value: LedgerDate.key(form.date) > LedgerDate.key(Date()))
+                        }
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ledgerMotion(.feedback, value: removed)
             .ledgerScene()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -122,14 +135,17 @@ struct EntryEditor: View {
             }
             .padding(3)
             .background(LedgerStyle.paper, in: Capsule())
-            .animation(reducedMotion ? nil : .snappy(duration: 0.24), value: form.expense)
+            .ledgerMotion(.selection, value: form.expense)
+            let issue = LedgerMoney.inputError(form.amount)
             VStack(alignment: .leading, spacing: 6) {
                 EditorAmountField(editor: .entry, text: $form.amount, focus: $focus)
-                if let error = LedgerMoney.inputError(form.amount) {
-                    Text(error).font(.caption).foregroundStyle(.red).accessibilityIdentifier("editor.amountError")
+                if let issue {
+                    Text(issue).font(.caption).foregroundStyle(.red).accessibilityIdentifier("editor.amountError")
+                        .ledgerReplacement(issue)
                 }
             }
             .padding(.vertical, 4)
+            .ledgerMotion(.feedback, value: issue != nil)
             EditorCategoryGrid(editor: .entry, choices: categories, selection: $form.category)
         }
         .padding(.horizontal, 16)
@@ -146,7 +162,7 @@ struct EntryEditor: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .ledgerPress()
         .ledgerSelection(selected, in: kindSelection)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(isExpense ? "editor.expense" : "editor.income")
@@ -182,7 +198,9 @@ struct EntryEditor: View {
         } else if let invalidLink {
             hint(invalidLink, action: "查看关联", id: "reviewLink") {
                 focus = nil
-                withAnimation(reducedMotion ? nil : .smooth(duration: 0.2)) { proxy.scrollTo("links", anchor: .top) }
+                withAnimation(LedgerMotion.change.animation(reduceMotion: reducedMotion)) {
+                    proxy.scrollTo("links", anchor: .top)
+                }
             }
         } else if let feedback {
             hint(feedback, action: "知道了", id: "checked") { self.feedback = nil }
@@ -201,7 +219,7 @@ struct EntryEditor: View {
 
     private func hint(_ message: String, action: String, id: String, perform: @escaping () -> Void) -> some View {
         HStack(spacing: 10) {
-            Text(message).font(.subheadline).foregroundStyle(LedgerStyle.ink)
+            Text(message).font(.subheadline).foregroundStyle(LedgerStyle.ink).ledgerReplacement(message)
             Spacer(minLength: 0)
             Button(action, action: perform)
                 .font(.subheadline.bold()).frame(minHeight: 44)
@@ -257,7 +275,7 @@ struct EntryEditor: View {
         HStack {
             Label(title, systemImage: icon).foregroundStyle(LedgerStyle.ink)
             Spacer()
-            Text(value).lineLimit(2)
+            Text(value).lineLimit(2).ledgerReplacement(value)
             Image(systemName: "chevron.up.chevron.down").font(.caption)
         }
         .frame(minHeight: 44)
@@ -266,7 +284,9 @@ struct EntryEditor: View {
 
     private var metadata: some View {
         VStack(alignment: .leading, spacing: 6) {
-            associations
+            VStack(alignment: .leading, spacing: 6) { associations }
+                .ledgerMotion(.feedback, value: form.bookId)
+                .ledgerMotion(.feedback, value: form.accountId)
             DatePicker(selection: $form.date, displayedComponents: .date) {
                 Label("日期", systemImage: "calendar")
             }
@@ -287,6 +307,7 @@ struct EntryEditor: View {
                 Text(form.noteTooLong ? "备注过长，请删减 \(count - Entry.maxNoteLength) 字" : "\(count) / \(Entry.maxNoteLength)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(form.noteTooLong ? .red : LedgerStyle.secondary)
+                    .ledgerMotion(.feedback, value: form.noteTooLong)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }

@@ -69,27 +69,32 @@ struct BudgetEditor: View {
 
     private var form: some View {
         ScrollView {
+            let warning = LedgerMoney.inputError(input)
+            let conflict = newer
+            let dirty = changed
             VStack(alignment: .leading, spacing: 14) {
                 amountField
-                if let message = LedgerMoney.inputError(input) {
-                    Text(message)
+                if let warning {
+                    Text(warning)
                         .font(.footnote).foregroundStyle(.red)
+                        .ledgerReplacement(warning)
+                        .transition(.opacity)
                 }
-                if let newer {
-                    review(newer)
+                if let conflict {
+                    review(conflict).transition(.ledgerReveal)
                 }
                 if !editing && !draft.choices.isEmpty {
                     EditorCategoryGrid(editor: .budget, choices: draft.choices, selection: $category)
                         .padding(16)
                         .ledgerPanel()
                 }
-                if editing && newer == nil && changed {
+                if editing && conflict == nil && dirty {
                     Button("还原本次修改", systemImage: "arrow.uturn.backward") {
                         input = LedgerMoney.input(original.amount)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .accessibilityIdentifier("budget.reset")
-                } else if editing && newer == nil {
+                } else if editing && conflict == nil {
                     Button(role: .destructive) {
                         confirming = true
                     } label: {
@@ -105,6 +110,10 @@ struct BudgetEditor: View {
                     }
                 }
             }
+            // 仅当校验提示、冲突或底部操作出现和消失时过渡，输入本身保持跟手。
+            .ledgerMotion(.feedback, value: warning != nil)
+            .ledgerMotion(.reveal, value: conflict != nil)
+            .ledgerMotion(.feedback, value: editing && dirty)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(18)
         }
@@ -125,6 +134,7 @@ struct BudgetEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("\(draft.budget.period) · \(title)").font(.subheadline.weight(.medium))
                 .foregroundStyle(LedgerStyle.secondary)
+                .ledgerReplacement(title)
             EditorAmountField(editor: .budget, text: $input, focus: $focus)
         }
         .padding(18)
@@ -134,13 +144,15 @@ struct BudgetEditor: View {
 
     // 新旧金额在同一页核对。保留输入只更新比较基准，仍需再点保存才改变家人的预算。
     private func review(_ latest: LedgerBudget) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let matches = LedgerMoney.cents(input) == latest.amount
+        return VStack(alignment: .leading, spacing: 8) {
             if latest.period != original.period || latest.category != category {
                 Text("这项预算已移到其他周期或分类，请返回查看。")
             } else {
                 Text("账本中的\(title)已是 \(LedgerMoney.display(Decimal(latest.amount)))。")
+                    .ledgerNumber(Decimal(latest.amount))
                     .accessibilityIdentifier("budget.latest")
-                if LedgerMoney.cents(input) == latest.amount {
+                if matches {
                     Button("完成") { dismiss() }
                         .frame(minHeight: 44)
                 } else {
@@ -157,6 +169,7 @@ struct BudgetEditor: View {
             }
         }
         .font(.subheadline)
+        .ledgerMotion(.feedback, value: matches)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .ledgerPanel()

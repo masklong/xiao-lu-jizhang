@@ -3,11 +3,9 @@ import SwiftUI
 struct MonthlyCard: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var month: Date
     let summary: LedgerSummary
     let compact: Bool
-    let saved: UUID?
     @State private var choosing = false
     @AppStorage(LedgerPreferences.amountPrivacyKey) private var hidden = false
     @State private var enlarged: AmountDetail?
@@ -20,6 +18,7 @@ struct MonthlyCard: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text(LedgerDate.monthTitle(month)).font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+                            .ledgerReplacement(summary.monthKey)
                         Image(systemName: "chevron.down").font(.caption2.bold())
                     }
                     .frame(minHeight: 44).contentShape(Rectangle())
@@ -37,7 +36,8 @@ struct MonthlyCard: View {
                 monthButton(-1)
                 monthButton(1)
             }
-            .buttonStyle(.plain)
+            .ledgerPress()
+            .ledgerMotion(.feedback, value: summary.monthKey == LedgerDate.monthKey(Date()))
             .padding(.trailing, -10)
             if !compact {
                 // 宽度不足时先让插画退出，完整显示大额数字与辅助字号。
@@ -49,14 +49,13 @@ struct MonthlyCard: View {
                             Image("ReadingDeer")
                                 .resizable().scaledToFit()
                                 .frame(width: 118, height: 118)
-                                .rotationEffect(.degrees(reduceMotion || saved == nil ? 0 : -6), anchor: .bottom)
-                                .animation(reduceMotion ? nil : .spring(duration: 0.38, bounce: 0.36), value: saved)
                                 .accessibilityHidden(true)
                         }
                     }
                     amounts(illustrated: false)
                 }
                 .padding(.bottom, 13)
+                .transition(.opacity)
             }
         }
         .foregroundStyle(compact ? LedgerStyle.ink : LedgerStyle.forest)
@@ -108,9 +107,6 @@ struct MonthlyCard: View {
         }
         .lineLimit(1)
         .monospacedDigit()
-        .contentTransition(reduceMotion || hidden ? .identity : .numericText())
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: summary.spent)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: summary.income)
     }
 
     @ViewBuilder private var metrics: some View {
@@ -137,7 +133,7 @@ struct MonthlyCard: View {
             Text("••••").accessibilityLabel("金额已隐藏").accessibilityIdentifier(id)
         } else {
             let value = LedgerMoney.display(summary[keyPath: field])
-            let label = Text(value).accessibilityIdentifier(id)
+            let label = Text(value).ledgerNumber(summary[keyPath: field]).accessibilityIdentifier(id)
             if illustrated {
                 label.fixedSize()
             } else {
@@ -151,7 +147,7 @@ struct MonthlyCard: View {
                             Image(systemName: "plus.magnifyingglass")
                                 .font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .ledgerPress()
                         .accessibilityLabel("查看完整" + title)
                         .accessibilityIdentifier(id + ".expand")
                     }
@@ -197,6 +193,7 @@ struct MonthPicker: View {
                         yearButton(-1)
                         Spacer()
                         Text(String(year) + " 年").font(.title3.bold()).monospacedDigit()
+                            .ledgerNumber(Decimal(year))
                         Spacer()
                         yearButton(1)
                     }
@@ -213,7 +210,9 @@ struct MonthPicker: View {
                                     .foregroundStyle(selected ? LedgerStyle.onAccent : LedgerStyle.ink)
                                     .background(selected ? LedgerStyle.accent : LedgerStyle.surface,
                                                 in: RoundedRectangle(cornerRadius: 14))
+                                    .ledgerMotion(.selection, value: selected)
                             }
+                            .ledgerPress()
                             .accessibilityAddTraits(selected ? .isSelected : [])
                             .accessibilityIdentifier("month." + key)
                         }

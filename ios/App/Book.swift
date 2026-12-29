@@ -4,7 +4,6 @@ struct Book: View {
     @EnvironmentObject private var store: Store
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var month = Date()
     @State private var draft: EntryDraft?
     @State private var removing: Entry?
@@ -22,27 +21,39 @@ struct Book: View {
     @State private var composing = false
     @State private var pendingRemoval: EntrySubmission?
     @State private var returnedFromRemoval = false
-    @State private var receipt: UUID?
-    @State private var savedMessage = ""
+    @State private var receipt: LedgerReceipt?
+    @State private var pendingReceipt: LedgerReceipt?
+    @State private var startedRead = false
 
     let session: Session
 
+    // 首次任务启动前处于等待态，避免先闪出一次失败提示。后台刷新保留当前页面。
+    private enum ReadState { case waiting, slow, ready, retry }
+
+    private var readState: ReadState {
+        if store.hasLoadedEntries { return .ready }
+        if store.busy { return store.slowOperation ? .slow : .waiting }
+        return startedRead || store.initialCancelled ? .retry : .waiting
+    }
+
     var body: some View {
-        Group {
-            if store.hasLoadedEntries {
-                tabContent
-            } else if store.busy {
-                if store.slowOperation {
-                    VStack(spacing: 12) {
-                        ProgressView("仍在读取家庭账本…")
-                        if store.initialRead != nil {
-                            Button("取消读取", action: store.cancelInitialRead)
-                                .frame(minHeight: 44)
-                                .accessibilityIdentifier("book.cancelRead")
-                        }
+        ZStack {
+            switch readState {
+            case .ready:
+                ZStack { tabContent }
+                    .ledgerMotion(.feedback, value: tab)
+            case .waiting:
+                Color.clear
+            case .slow:
+                VStack(spacing: 12) {
+                    ProgressView("仍在读取家庭账本…")
+                    if store.initialRead != nil {
+                        Button("取消读取", action: store.cancelInitialRead)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("book.cancelRead")
                     }
-                } else { Color.clear }
-            } else {
+                }
+            case .retry:
                 VStack(spacing: 18) {
                     LedgerEmptyState(symbol: "arrow.triangle.2.circlepath",
                                      title: store.initialCancelled ? "已取消读取" : "账本尚未同步",
@@ -53,31 +64,56 @@ struct Book: View {
                 .padding(24)
             }
         }
+        .ledgerMotion(.feedback, value: readState)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 titleBar
-                notices
+                VStack(spacing: 0) { notices }
+                    .ledgerMotion(.change, value: noticeState)
             }
             .background(LedgerStyle.paper)
         }
-        .overlay(alignment: .bottom) { confirmation }
+        .overlay(alignment: .bottom) {
+            LedgerConfirmation(receipt: $receipt, identifier: "book.saved")
+                .sensoryFeedback(.success, trigger: receipt?.id) { _, new in new != nil }
+        }
+        .onChange(of: draft != nil || family || managingBooks) { _, covered in
+            if covered { receipt = nil }
+        }
+        .onChange(of: hidden) { _, _ in
+            receipt = nil
+            pendingReceipt = nil
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if store.hasLoadedEntries && !searchFocused {
-                LedgerNavigation(tab: $tab) { startEntry() }
+            VStack(spacing: 0) {
+                if store.hasLoadedEntries && !searchFocused {
+                    LedgerNavigation(tab: $tab) { startEntry() }
+                        .transition(.ledgerReveal)
+                }
             }
+            .ledgerMotion(.feedback, value: store.hasLoadedEntries)
         }
         .foregroundStyle(LedgerStyle.ink)
         .ledgerScene()
         .toolbar(.hidden, for: .navigationBar)
-        .task { if !store.initialCancelled { await store.refresh() } }
+        .task {
+            startedRead = true
+            if !store.initialCancelled { await store.refresh() }
+        }
         .onChange(of: tab) { _, new in
-            if new != .details { closeSearch() }
+            if new != .details {
+                closeSearch()
+                receipt = nil
+            }
         }
         .onChange(of: query) { _, term in
             if term.trimmed.isEmpty { allMonths = false }
         }
-        .onChange(of: store.currentBook?.id) { _, _ in resetFilters() }
+        .onChange(of: store.currentBook?.id) { _, _ in
+            receipt = nil
+            resetFilters()
+        }
         .sheet(isPresented: $managingBooks) {
             BookManager(month: month).reportErrors(store)
         }
@@ -89,6 +125,11 @@ struct Book: View {
             if store.session != nil && !store.initialCancelled { Task { await store.refresh() } }
         }) { FamilyView(session: session) }
         .sheet(item: $draft, onDismiss: {
+            // 等编辑器离场再显示并播报，完整保留两秒阅读时间。
+            if let pendingReceipt {
+                receipt = pendingReceipt
+                self.pendingReceipt = nil
+            }
             if returnedFromRemoval {
                 bookFocused = !searching
                 returnedFromRemoval = false
@@ -105,8 +146,8 @@ struct Book: View {
                 tab = .details
                 let amount = hidden ? "" : LedgerMoney.display(Decimal(item.amount))
                 let action = draft.entry == nil ? "已记" : "已更新"
-                savedMessage = action + (item.expense ? "支出 " : "收入 ") + amount
-                receipt = draft.id
+                let message = action + (item.expense ? "支出 " : "收入 ") + amount
+                pendingReceipt = LedgerReceipt(message: message)
             }
             .reportErrors(store)
             .presentationCornerRadius(28)
@@ -120,8 +161,22 @@ struct Book: View {
         }
     }
 
+    private enum NoticeState: Equatable {
+        case removal(EntrySubmission), offline, message(String), session, none
+    }
+
+    private var noticeState: NoticeState {
+        if let pendingRemoval { return .removal(pendingRemoval) }
+        if store.refreshFailed { return .offline }
+        if let message = store.bookNotice, draft == nil, !family, !managingBooks { return .message(message) }
+        let remind = store.hasLoadedEntries && tab == .details && store.showRecoveryReminder
+        if !searching && (store.needsCredentialSave || remind) { return .session }
+        return .none
+    }
+
     @ViewBuilder private var notices: some View {
-        if let request = pendingRemoval {
+        switch noticeState {
+        case .removal(let request):
             notice("删除结果未确认", action: "核对这笔", id: "verifyRemoval") {
                 Task {
                     await store.run {
@@ -130,18 +185,20 @@ struct Book: View {
                     }
                 }
             }
-        } else if store.refreshFailed {
+        case .offline:
             SyncFailureNotice()
-        } else if let message = store.bookNotice, draft == nil, !family, !managingBooks {
+        case .message(let message):
             notice(message, action: "知道了", id: "notice") { store.bookNotice = nil }
                 .task(id: message) {
                     AccessibilityNotification.Announcement(message).post()
                     do { try await Task.sleep(for: .seconds(6)) } catch { return }
                     if store.bookNotice == message { store.bookNotice = nil }
                 }
-        } else if !searching && (store.needsCredentialSave || store.hasLoadedEntries && tab == .details && store.showRecoveryReminder) {
+        case .session:
             SessionNotice { family = true }
                 .padding(.bottom, 6)
+        case .none:
+            EmptyView()
         }
     }
 
@@ -175,30 +232,6 @@ struct Book: View {
         }
     }
 
-    // 只在回读确认后出现，不阻挡下一笔输入。新的保存替换旧提示和计时。
-    private var confirmation: some View {
-        Group {
-            if receipt != nil, tab == .details {
-                Label(savedMessage, systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(LedgerStyle.onAccent)
-                    .padding(.horizontal, 18).padding(.vertical, 12)
-                    .background(LedgerStyle.accent, in: Capsule())
-                    .padding(.bottom, 10)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                    .onAppear { AccessibilityNotification.Announcement(savedMessage).post() }
-            }
-        }
-        .allowsHitTesting(false)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: receipt)
-        .sensoryFeedback(.success, trigger: receipt) { _, new in new != nil }
-        .task(id: receipt) {
-            guard receipt != nil else { return }
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            receipt = nil
-        }
-    }
-
     @ViewBuilder private var tabContent: some View {
         switch tab {
         case .details: ledger(store.monthlySummary(month))
@@ -227,12 +260,14 @@ struct Book: View {
                 }
                 .padding(.leading, 14)
                 .frame(minHeight: 44).ledgerPanel(radius: 15)
+                .transition(.asymmetric(insertion: .opacity, removal: .identity))
                 Button("取消") { closeSearch() }
                     .frame(minWidth: 44, minHeight: 44)
                     .accessibilityIdentifier("book.search")
             } else {
                 if tab != .details || store.currentBook == nil {
                     Text(store.hasLoadedEntries ? tab.title : "小鹿记账")
+                        .ledgerReplacement(tab)
                         .font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                 }
@@ -241,10 +276,12 @@ struct Book: View {
                         HStack(spacing: 7) {
                             if !typeSize.isAccessibilitySize {
                                 Image(systemName: book.icon)
+                                    .ledgerSymbol(book.icon)
                                     .font(.system(size: tab == .details ? 16 : 14, weight: .semibold))
                                     .foregroundStyle(LedgerStyle.accent)
                             }
                             Text(book.name).font(tab == .details ? .title2.bold() : .subheadline.weight(.semibold))
+                                .ledgerReplacement(book.name)
                                 .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.72)
                             Image(systemName: "chevron.down").font(.caption2.bold())
                         }
@@ -282,7 +319,9 @@ struct Book: View {
                 .accessibilityIdentifier("book.family")
             }
         }
-        .buttonStyle(.plain)
+        .ledgerPress()
+        .ledgerMotion(.feedback, value: searching)
+        .ledgerMotion(.feedback, value: store.slowOperation)
         .font(.body.weight(.medium))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .disabled(store.busy && !searching)
@@ -314,7 +353,8 @@ struct Book: View {
                     }
                     .buttonStyle(.borderless)
                 } else {
-                    MonthlyCard(month: $month, summary: summary, compact: searching, saved: receipt)
+                    MonthlyCard(month: $month, summary: summary, compact: searching)
+                        .ledgerMotion(.change, value: searching)
                 }
                 if !searching, let plan = store.budgets.first(where: { $0.period == summary.monthKey && $0.category.isEmpty }) {
                     budgetLink(plan, spent: summary.spent).padding(.top, 10)
@@ -379,8 +419,10 @@ struct Book: View {
                 Image(systemName: "chart.pie.fill")
                     .foregroundStyle(remaining < 0 ? .orange : LedgerStyle.accent)
                 Text(remaining < 0 ? "超出月预算" : "月预算剩余")
+                    .ledgerReplacement(remaining < 0)
                 Spacer()
                 Text(hidden ? "••••" : LedgerMoney.display(abs(remaining)))
+                    .ledgerNumber(hidden ? nil : remaining)
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(LedgerStyle.secondary)
             }
@@ -388,7 +430,7 @@ struct Book: View {
             .padding(.horizontal, 16).frame(minHeight: 50)
             .ledgerPanel(radius: 16)
         }
-        .buttonStyle(.plain)
+        .ledgerPress()
         .accessibilityIdentifier("book.budgetLink")
     }
 
@@ -396,6 +438,7 @@ struct Book: View {
         HStack(spacing: 8) {
             Text(filtered ? "筛选结果" : "收支明细").font(.headline).accessibilityAddTraits(.isHeader)
             Text("\(result.count) 笔").font(.subheadline).foregroundStyle(LedgerStyle.secondary)
+                .monospacedDigit().ledgerNumber(Decimal(result.count))
                 .accessibilityLabel(result.text)
                 .accessibilityIdentifier("book.count")
             Spacer(minLength: 2)
@@ -405,7 +448,7 @@ struct Book: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(scope.rawValue)
+                    Text(scope.rawValue).ledgerReplacement(scope)
                     Image(systemName: "line.3.horizontal.decrease")
                 }
                 .font(.subheadline.weight(.medium))
@@ -438,8 +481,14 @@ struct Book: View {
     }
 
     @ViewBuilder private func dailyTotals(_ day: LedgerDay) -> some View {
-        if day.spent > 0 { Text(hidden ? "支 ••••" : "支 " + LedgerMoney.display(day.spent)) }
-        if day.income > 0 { Text(hidden ? "收 ••••" : "收 " + LedgerMoney.display(day.income)) }
+        if day.spent > 0 {
+            Text(hidden ? "支 ••••" : "支 " + LedgerMoney.display(day.spent))
+                .ledgerNumber(hidden ? nil : day.spent)
+        }
+        if day.income > 0 {
+            Text(hidden ? "收 ••••" : "收 " + LedgerMoney.display(day.income))
+                .ledgerNumber(hidden ? nil : day.income)
+        }
     }
 
     private func emptyState(filtered: Bool, canExpand: Bool) -> some View {

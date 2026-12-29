@@ -535,6 +535,48 @@ final class LedgerFlowTests: XCTestCase {
         amount("spent", "0.00")
     }
 
+    // 先以唯一一笔的大额选点进入月图，再向两个方向拖过零值日期。
+    func testChartScrubbingAndSearchReentry() throws {
+        try createHome()
+        tap("session.later")
+        addEntry("9999999999.99", income: false)
+        assertLargeAmount()
+        tap("book.stats")
+        let highlight = app.staticTexts["analysis.highlight"]
+        XCTAssertTrue(highlight.waitForExistence(timeout: 6))
+        XCTAssertTrue(highlight.label.contains("9,999,999,999.99"))
+        let initial = highlight.label
+        let top = highlight.frame.minY
+
+        // 相对读数上方的绘图区定位，避开左侧金额轴和底部日期轴。
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let left = origin.withOffset(CGVector(dx: app.frame.width * 0.43, dy: top - 78))
+        let right = origin.withOffset(CGVector(dx: app.frame.width * 0.75, dy: top - 78))
+        left.press(forDuration: 0.08, thenDragTo: right)
+        let end = highlight.label
+        right.press(forDuration: 0.08, thenDragTo: left)
+        XCTAssertNotEqual(highlight.label, end)
+        XCTAssertTrue(end != initial || highlight.label != initial)
+        XCTAssertEqual(highlight.frame.minY, top, accuracy: 2)
+        capture("长金额拖动读数")
+        tap("analysis.bar")
+        XCTAssertTrue(app.buttons["analysis.clearPoint"].isHittable)
+        tap("analysis.clearPoint")
+        XCTAssertFalse(highlight.exists)
+
+        tap("book.details")
+        tap("book.search")
+        tap("book.search")
+        tap("book.search")
+        let input = app.textFields["book.query"]
+        XCTAssertTrue(input.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
+        input.typeText("9999999999.99")
+        XCTAssertTrue(row("entry.", named: "餐饮").waitForExistence(timeout: 5))
+        tap("book.search")
+        assertLargeAmount()
+    }
+
     func testBookBudgetAndCharts() throws {
         try createHome()
         tap("book.manage")

@@ -64,6 +64,10 @@ final class AnalysisTests: XCTestCase {
         let report = AnalysisReport(entries: [second, first], period: day, expense: true)
         var selection = TrendSelection.automatic
         selection.select(at: 1, in: report.trend, tapping: true)
+        // 原位置未动而金额已更新时，读数也必须取新快照。
+        var revised = report.trend
+        revised[1] = TrendPoint(id: 1, label: "2笔", amount: 1234, entryID: second.id)
+        XCTAssertEqual(selection.highlighted(in: revised)?.amount, 1234)
         let updated = AnalysisReport(entries: [second], period: day, expense: true)
         XCTAssertEqual(selection.highlighted(in: updated.trend)?.title(for: .day), "第1笔")
         XCTAssertNil(selection.highlighted(in: AnalysisReport(entries: [first], period: day, expense: true).trend))

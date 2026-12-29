@@ -9,6 +9,7 @@ struct AnalysisView: View {
     @State private var preferredExpense: Bool?
     @State private var mode = AnalysisChartMode.Mode.line
     @State private var detail: ReportDetail?
+    @Namespace private var direction
 
     var body: some View {
         ScrollView {
@@ -39,6 +40,7 @@ struct AnalysisView: View {
                     kindButton(true, selected: expense)
                     kindButton(false, selected: !expense)
                 }
+                .ledgerMotion(.selection, value: expense)
                 if typeSize < .xxLarge { Spacer(minLength: 0) }
                 if !report.entries.isEmpty {
                     AnalysisChartMode(mode: $mode)
@@ -59,33 +61,45 @@ struct AnalysisView: View {
                 let open: (TrendPoint?) -> Void = { point in
                     detail = ReportDetail.forTrend(point, in: report, expense: expense)
                 }
-                if mode == .list {
-                    Button("本期明细") { open(nil) }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(LedgerStyle.accent)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("analysis.allEntries")
-                    AnalysisTrendList(points: report.trend, unit: unit, expense: expense, inspect: open)
-                } else {
-                    AnalysisTrend(points: report.trend, unit: unit, bars: mode == .bar, inspect: open)
-                        .id("\(store.currentBook?.id ?? "")-\(report.period.key)-\(unit.rawValue)-\(expense)")
+                let identity = "\(store.currentBook?.id ?? "")-\(report.period.key)-\(unit.rawValue)-\(expense)"
+                // 清单可能包含大量逐笔记录，切换时只淡换容器，避免逐行参与布局动画。
+                ZStack(alignment: .top) {
+                    if mode == .list {
+                        VStack(spacing: 14) {
+                            Button("本期明细") { open(nil) }
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(LedgerStyle.accent)
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("analysis.allEntries")
+                            AnalysisTrendList(points: report.trend, unit: unit, expense: expense, inspect: open)
+                        }
+                        .transition(.opacity)
+                    } else {
+                        AnalysisTrend(points: report.trend, unit: unit, bars: mode == .bar, inspect: open)
+                            .id(identity)
+                            .transition(.opacity)
+                    }
                 }
+                .clipped()
+                .ledgerMotion(.feedback, value: mode == .list ? nil : identity)
             }
         }
         .padding(18)
         .foregroundStyle(LedgerStyle.ink)
         .ledgerHero()
+        .ledgerMotion(.change, value: report.entries.isEmpty)
         if report.entries.isEmpty {
             emptyReport(report.period, expense: expense)
         } else {
             VStack(alignment: .leading, spacing: 12) {
-                Text(expense ? "支出分类" : "收入分类").font(.headline)
+                Text(expense ? "支出分类" : "收入分类").font(.headline).ledgerReplacement(expense)
                 if report.categories.count > 1 {
                     CategoryDistribution(categories: report.categories)
                 }
                 ForEach(report.categories) { category in
                     ranking(category, period: report.period, expense: expense, showShare: report.categories.count > 1)
                 }
+                .ledgerMotion(value: report.categories.map(\.id))
             }
             .padding(16)
             .ledgerPanel()
@@ -134,8 +148,8 @@ struct AnalysisView: View {
                 .frame(minHeight: 44)
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .ledgerSelection(selected)
+        .ledgerPress()
+        .ledgerSelection(selected, in: direction)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(spending ? "analysis.expense" : "analysis.income")
     }
@@ -153,18 +167,21 @@ struct AnalysisView: View {
                             Text(category.id).font(.headline)
                             if showShare {
                                 Text(category.shareText)
+                                    .ledgerNumber(category.share)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                             Text(LedgerMoney.display(category.amount))
                                 .font(.subheadline.monospacedDigit().weight(.semibold))
+                                .ledgerNumber(category.amount)
                         }
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                         if showShare {
                             ProgressView(value: NSDecimalNumber(decimal: category.share).doubleValue)
                                 .tint(LedgerCategory.appearance(category.id).color)
+                                .ledgerMotion(value: category.share)
                                 .accessibilityHidden(true)
                         }
                     }
@@ -173,7 +190,7 @@ struct AnalysisView: View {
                 .padding(.vertical, 4)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .ledgerPress()
             .accessibilityIdentifier("analysis.category.\(category.id)")
         }
         .accessibilityElement(children: .contain)
@@ -188,7 +205,6 @@ struct PeriodControls: View {
     let period: ReportPeriod?
     let budget: Bool
     @Namespace private var selection
-    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var choosing = false
 
@@ -206,13 +222,13 @@ struct PeriodControls: View {
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .ledgerPress()
                     .ledgerSelection(value == unit, in: selection)
                     .accessibilityAddTraits(value == unit ? .isSelected : [])
                     .accessibilityIdentifier("\(prefix).\(value.rawValue)")
                 }
             }
-            .animation(reducedMotion ? nil : .smooth(duration: 0.2), value: unit)
+            .ledgerMotion(.selection, value: unit)
             .padding(3)
             .background(LedgerStyle.ink.opacity(0.06), in: Capsule())
             HStack(spacing: 2) {
@@ -220,11 +236,14 @@ struct PeriodControls: View {
                 if let period {
                     let layout = typeSize.isAccessibilitySize || unit == .week
                         ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 4))
+                    let title = period.displayTitle
+                    let showReturn = !(period.start..<period.end).contains(Date())
                     layout {
                         Button { choosing = true } label: {
                             HStack(spacing: 6) {
-                                Text(period.displayTitle)
+                                Text(title)
                                     .font(.headline.monospacedDigit())
+                                    .ledgerReplacement(title)
                                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                                     .minimumScaleFactor(0.75)
                                 Image(systemName: "chevron.down").font(.caption2.bold())
@@ -235,7 +254,7 @@ struct PeriodControls: View {
                         }
                         .accessibilityHint("选择日期")
                         .accessibilityIdentifier("\(prefix).current")
-                        if !(period.start..<period.end).contains(Date()) {
+                        if showReturn {
                             Button(unit.currentTitle) { date = Date() }
                                 .font(.subheadline.weight(.semibold))
                                 .frame(minWidth: 44, minHeight: 44)
@@ -244,6 +263,7 @@ struct PeriodControls: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
+                    .ledgerMotion(.selection, value: showReturn)
                 } else {
                     Button("回到" + unit.currentTitle) { date = Date() }
                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -335,6 +355,7 @@ private struct ReportDatePicker: View {
                                 .background(selected == year ? LedgerStyle.accent : LedgerStyle.surface,
                                             in: RoundedRectangle(cornerRadius: 14))
                         }
+                        .ledgerPress()
                         .accessibilityAddTraits(selected == year ? .isSelected : [])
                         .accessibilityIdentifier("year.\(year)")
                     }
@@ -405,7 +426,7 @@ struct ReportEntries: View {
     @State private var hadRows = false
     @State private var draft: EntryDraft?
     @State private var saved: Entry?
-    @State private var receipt: UUID?
+    @State private var receipt: LedgerReceipt?
     let detail: ReportDetail
 
     var body: some View {
@@ -444,8 +465,10 @@ struct ReportEntries: View {
                                 Label(book.name, systemImage: book.icon).font(.subheadline)
                             }
                             Text("\(detail.period.displayTitle) · \(entries.count) 笔").font(.subheadline)
+                                .ledgerNumber(Decimal(entries.count))
                             let total = hidden ? nil : entries.reduce(Decimal.zero) { $0 + Decimal($1.amount) }
                             amountText(total)
+                                .ledgerNumber(total)
                                 .font(.system(.title, design: .rounded, weight: .bold))
                                 .foregroundStyle(LedgerStyle.ink)
                                 .lineLimit(1).minimumScaleFactor(0.5)
@@ -480,21 +503,7 @@ struct ReportEntries: View {
                 .presentationCornerRadius(28)
         }
         .overlay(alignment: .bottom) {
-            if receipt != nil {
-                Label("已更新记录", systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(LedgerStyle.onAccent)
-                    .padding(.horizontal, 18).padding(.vertical, 12)
-                    .background(LedgerStyle.accent, in: Capsule())
-                    .padding(.bottom, 10)
-                    .allowsHitTesting(false)
-                    .onAppear { AccessibilityNotification.Announcement("已更新记录").post() }
-            }
-        }
-        .task(id: receipt) {
-            guard receipt != nil else { return }
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            receipt = nil
+            LedgerConfirmation(receipt: $receipt, identifier: "report.saved")
         }
         .reportErrors(store)
     }
@@ -526,7 +535,7 @@ struct ReportEntries: View {
         } else if store.currentBook?.id != detail.bookID {
             dismiss()
         } else if saved != nil {
-            receipt = UUID()
+            receipt = LedgerReceipt(message: "已更新记录")
         }
     }
 }
@@ -537,6 +546,7 @@ struct DailyMetric: View {
     let period: ReportPeriod
     var remainingDays: Int?
     @State private var explaining = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var explanation: String {
         if let remainingDays {
@@ -551,23 +561,29 @@ struct DailyMetric: View {
         let id = budget ? "budget.daily" : "analysis.average"
         let title = budget ? "还剩" : "日均 ·"
         VStack(alignment: .leading, spacing: 6) {
-            Button { explaining.toggle() } label: {
+            Button {
+                withAnimation(LedgerMotion.reveal.animation(reduceMotion: reduceMotion)) { explaining.toggle() }
+            } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 4) {
-                        Text("\(title) \(remainingDays ?? period.days) 天")
-                        Image(systemName: explaining ? "chevron.up.circle" : "info.circle").accessibilityHidden(true)
+                        let days = remainingDays ?? period.days
+                        Text("\(title) \(days) 天").ledgerNumber(Decimal(days))
+                        Image(systemName: explaining ? "chevron.up.circle" : "info.circle")
+                            .ledgerSymbol(explaining)
+                            .accessibilityHidden(true)
                     }
                     .font(budget ? .footnote : .subheadline)
                     .foregroundStyle(LedgerStyle.secondary)
                     Text((budget ? "日均可用 " : "") + LedgerMoney.display(amount))
                         .font(budget ? .subheadline.weight(.medium) : .system(.title2, design: .rounded, weight: .semibold))
                         .monospacedDigit()
+                        .ledgerNumber(amount)
                         .accessibilityIdentifier(id)
                 }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .ledgerPress()
             .accessibilityHint(explaining ? "收起计算方式" : "查看日均计算方式")
             .accessibilityIdentifier(id + ".info")
             if explaining {
@@ -576,6 +592,7 @@ struct DailyMetric: View {
                     .foregroundStyle(LedgerStyle.secondary)
                     .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
+                    .transition(.ledgerReveal)
                     .accessibilityIdentifier(id + ".explanation")
             }
         }

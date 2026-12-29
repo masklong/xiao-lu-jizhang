@@ -8,14 +8,12 @@ struct AssetDetail: View {
     @Binding var hidden: Bool
     @State private var editor: AssetPanel?
     @State private var pending: AssetAction?
-    @State private var savedMovement: LedgerMovement?
 
     var body: some View {
         let account = store.accounts.first { $0.id == id }
         List {
-            if let account, let balance = store.assetSummary.balances[id] {
-                let history = AssetActivity.history(for: account, entries: store.allEntries, movements: store.movements,
-                                                    books: store.books, accounts: store.accounts)
+            if let account, let snapshot = store.snapshot, let balance = snapshot.assets.balances[id] {
+                let history = snapshot.accountHistory(for: account)
                 header(account, balance: balance)
                 actions(account, balance: balance, canDelete: history.isEmpty)
                 Section("余额变动 · 所有账本") {
@@ -50,12 +48,7 @@ struct AssetDetail: View {
             // 原账户移除只取消旧操作。转账页仍能更换账户，保留金额、日期和备注。
             if removed { pending = nil }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            AssetReceipt(movement: $savedMovement, hidden: hidden)
-        }
-        .sheet(item: $editor) {
-            AssetSheet(panel: $0, hidden: $hidden, savedMovement: $savedMovement)
-        }
+        .modifier(AssetPresentation(panel: $editor, hidden: $hidden))
         .confirmationDialog(pending?.message(accounts: store.accounts, hidden: hidden) ?? "", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), titleVisibility: .visible, presenting: pending) { action in
@@ -70,11 +63,13 @@ struct AssetDetail: View {
                 AssetKindIcon(kind: account.kind)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(AssetKind.appearance(account.kind).title).font(.subheadline.weight(.medium))
+                        .ledgerReplacement(account.kind)
                     AssetAmount(balance: balance, hidden: hidden,
                                 font: .system(.title, design: .rounded, weight: .bold))
                         .accessibilityIdentifier("account.balance")
                     Text(account.included ? "计入家庭总额" : "不计入家庭总额")
                         .font(.caption)
+                        .ledgerReplacement(account.included)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -99,6 +94,7 @@ struct AssetDetail: View {
                 }
             }
         }
+        .ledgerMotion(.reveal, value: account.archived)
     }
 
     private func actions(_ account: LedgerAccount, balance: Decimal, canDelete: Bool) -> some View {
@@ -111,6 +107,7 @@ struct AssetDetail: View {
                     if account.archived { perform(.archive(account)) }
                     else { pending = .archive(account) }
                 }
+                .ledgerReplacement(account.archived)
                 .accessibilityIdentifier(account.archived ? "account.restore" : "account.archive")
                 Button("删除账户", role: .destructive) { pending = .delete(account) }
                     .disabled(!canDelete)
@@ -121,6 +118,7 @@ struct AssetDetail: View {
         } footer: {
             if !canDelete {
                 Text(account.archived ? "账户已归档，保留历史明细和计入设置。" : "有关联记录，无法删除。归档会保留历史明细和计入设置。")
+                    .ledgerReplacement(account.archived)
             } else if balance != 0 {
                 Text("删除账户也会移除期初余额。")
             }
@@ -140,6 +138,7 @@ struct AssetDetail: View {
                     .foregroundStyle(item.amount > 0 && !hidden ? LedgerStyle.accent : LedgerStyle.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
+                    .ledgerNumber(hidden ? nil : item.amount)
                     .layoutPriority(1)
             }
             HStack {
@@ -185,41 +184,52 @@ struct AssetReceipt: View {
     @State private var confirming = false
 
     var body: some View {
-        if let item = movement, store.movements.contains(item) {
-            let message = item.kind == "transfer" ? "已记录转账" : "已调整余额"
-            HStack(spacing: 14) {
-                Label(message, systemImage: "checkmark.circle.fill")
-                    .accessibilityIdentifier("movement.saved")
-                Button { confirming = true } label: {
-                    Text("撤销").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(store.busy)
-                .accessibilityIdentifier("movement.undoLast")
-                .confirmationDialog(AssetBalance.undoMessage(for: item, accounts: store.accounts, hidden: hidden),
-                                    isPresented: $confirming, titleVisibility: .visible) {
-                    Button("确认撤销", role: .destructive) {
-                        Task {
-                            await store.runSaving {
-                                try await store.undoMovement(item)
-                                if movement == item { movement = nil }
-                            }
+        // 回执独立进出，撤销成功或同步移除原记录时收回操作入口。
+        let current = movement.flatMap { store.movements.contains($0) ? $0 : nil }
+        VStack(spacing: 0) {
+            if let current {
+                receipt(current)
+                    .transition(.ledgerReveal)
+            }
+        }
+        .ledgerMotion(.reveal, value: current?.id)
+    }
+
+    private func receipt(_ item: LedgerMovement) -> some View {
+        let message = item.kind == "transfer" ? "已记录转账" : "已调整余额"
+        return HStack(spacing: 14) {
+            Label(message, systemImage: "checkmark.circle.fill")
+                .ledgerReplacement(item.kind)
+                .accessibilityIdentifier("movement.saved")
+            Button { confirming = true } label: {
+                Text("撤销").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .ledgerPress()
+            .disabled(store.busy)
+            .accessibilityIdentifier("movement.undoLast")
+            .confirmationDialog(AssetBalance.undoMessage(for: item, accounts: store.accounts, hidden: hidden),
+                                isPresented: $confirming, titleVisibility: .visible) {
+                Button("确认撤销", role: .destructive) {
+                    Task {
+                        await store.runSaving {
+                            try await store.undoMovement(item)
+                            if movement == item { movement = nil }
                         }
                     }
-                    Button("取消", role: .cancel) {}
                 }
+                Button("取消", role: .cancel) {}
             }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(LedgerStyle.onAccent)
-            .padding(.horizontal, 18)
-            .background(LedgerStyle.accent, in: RoundedRectangle(cornerRadius: 20))
-            .padding(.bottom, 8)
-            .task(id: item.id) { AccessibilityNotification.Announcement(message).post() }
-            .task(id: confirming ? nil : item.id) {
-                guard !confirming else { return }
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                if movement == item && !confirming { movement = nil }
-            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(LedgerStyle.onAccent)
+        .padding(.horizontal, 18)
+        .background(LedgerStyle.accent, in: RoundedRectangle(cornerRadius: 20))
+        .padding(.bottom, 8)
+        .task(id: item.id) { AccessibilityNotification.Announcement(message).post() }
+        .task(id: confirming ? nil : item.id) {
+            guard !confirming else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if movement == item && !confirming { movement = nil }
         }
     }
 }
@@ -251,7 +261,9 @@ private struct AccountCommand: ButtonStyle {
             .foregroundStyle(configuration.role == .destructive ? Color.red : LedgerStyle.accent)
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
-            .opacity(!enabled || configuration.isPressed ? 0.45 : 1)
+            .opacity(enabled ? 1 : 0.45)
+            .ledgerMotion(.feedback, value: enabled)
+            .ledgerPressed(configuration.isPressed)
     }
 }
 

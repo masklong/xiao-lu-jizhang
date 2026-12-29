@@ -169,7 +169,11 @@ enum TrendSelection: Equatable {
         case .cleared: return nil
         case .selected(let point):
             // 日图新增或移除流水后顺序可能改变，按流水身份跟随，其他周期按日期位置。
-            if let id = point.entryID { return points.first { $0.entryID == id } }
+            if let id = point.entryID {
+                // 拖动时直接读取原位置；同步导致顺序变化才按身份回查。
+                if points.indices.contains(point.id), points[point.id].entryID == id { return points[point.id] }
+                return points.first { $0.entryID == id }
+            }
             guard points.indices.contains(point.id) else { return nil }
             return points[point.id]
         }

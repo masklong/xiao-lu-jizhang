@@ -20,13 +20,21 @@ struct EntrySearch: UIViewRepresentable {
         field.delegate = context.coordinator
         field.addTarget(context.coordinator, action: #selector(Coordinator.changed), for: .editingChanged)
         DispatchQueue.main.async { [weak field] in
-            if field?.window != nil { field?.becomeFirstResponder() }
+            guard let field, field.window != nil, field.delegate != nil else { return }
+            field.becomeFirstResponder()
         }
         return field
     }
 
     func updateUIView(_ field: UITextField, context: Context) {
         if field.markedTextRange == nil, field.text != query { field.text = query }
+    }
+
+    // 快速关闭再打开时，离场输入框不得再修改新一轮搜索的焦点或组词状态。
+    static func dismantleUIView(_ field: UITextField, coordinator: Coordinator) {
+        field.delegate = nil
+        field.removeTarget(coordinator, action: #selector(Coordinator.changed), for: .editingChanged)
+        field.resignFirstResponder()
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {

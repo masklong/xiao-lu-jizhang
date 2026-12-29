@@ -39,6 +39,7 @@ struct SessionNotice: View {
             .ledgerPanel(radius: 16)
             .padding(.horizontal, 18)
             .disabled(store.busy)
+            .ledgerMotion(.feedback, value: store.needsCredentialSave)
         }
     }
 }
@@ -153,11 +154,14 @@ struct FamilyView: View {
                 }
             } else if store.busy {
                 ProgressView("正在读取成员")
+                    .frame(minHeight: 46)
             } else {
                 Button("重新读取成员", systemImage: "arrow.clockwise") { Task { await load() } }
             }
         }
         .listRowSeparator(.hidden)
+        .ledgerMotion(.feedback, value: store.busy && !verified)
+        .ledgerMotion(value: store.family?.members.count)
     }
 
     // 显示和分享使用不同入口，避免为邀请家人而先在屏幕上露出明文。
@@ -172,6 +176,7 @@ struct FamilyView: View {
                     ShareLink(item: invitation) {
                         Label(inviteUpdated ? "重新邀请家人" : "邀请家人", systemImage: "person.badge.plus")
                             .font(.headline)
+                            .ledgerReplacement(inviteUpdated)
                     }
                     .accessibilityIdentifier(inviteUpdated ? "family.reinvite" : "family.share")
                 }
@@ -181,6 +186,7 @@ struct FamilyView: View {
                         visibleCode = visibleCode == .invite ? nil : .invite
                     } label: {
                         Text(visibleCode == .invite ? "隐藏邀请码" : "查看邀请码").frame(minHeight: 44)
+                            .ledgerReplacement(visibleCode == .invite)
                     }
                     .accessibilityIdentifier("family.invite")
                     if !typeSize.isAccessibilitySize { Spacer() }
@@ -195,6 +201,7 @@ struct FamilyView: View {
             Text(inviteUpdated && current.invitePending != true
                  ? "邀请码已更新，旧码已失效。请只分享给家人。"
                  : "持码人可以加入家庭并修改账目，请只分享给家人。")
+                .ledgerReplacement(inviteUpdated)
         }
         .listRowSeparator(.hidden)
     }
@@ -218,6 +225,7 @@ struct FamilyView: View {
                     } label: {
                         Label(visibleCode == .recovery ? "隐藏恢复码" : "查看管理恢复码", systemImage: "lock.shield")
                             .frame(minHeight: 44)
+                            .ledgerReplacement(visibleCode == .recovery)
                     }
                     .accessibilityIdentifier("family.recovery")
                     Spacer()
@@ -243,11 +251,10 @@ struct FamilyView: View {
                     .accessibilityIdentifier("family.rotateRecovery")
             }
         } footer: {
-            if recoveryUpdated {
-                Text("恢复码已更新。请查看新码，单独保存，别发给家人。")
-            } else {
-                Text("仅限创建者换机使用，请单独保管。旧设备丢失后请及时更新。")
-            }
+            Text(recoveryUpdated
+                 ? "恢复码已更新。请查看新码，单独保存，别发给家人。"
+                 : "仅限创建者换机使用，请单独保管。旧设备丢失后请及时更新。")
+                .ledgerReplacement(recoveryUpdated)
         }
         .listRowSeparator(.hidden)
     }
@@ -259,6 +266,8 @@ struct FamilyView: View {
             .textSelection(.enabled)
             .privacySensitive()
             .fixedSize(horizontal: false, vertical: true)
+            // 仅按钮文案淡换。收起或切到后台时，明文必须立即消失。
+            .transition(.identity)
     }
 
     private var preferences: some View {
@@ -284,6 +293,7 @@ struct FamilyView: View {
                 Text("隐藏首页、账本切换卡及流水明细中的金额。编辑器、图表和预算概览仍显示金额。资产页可单独隐藏。")
                     .font(.footnote).lineSpacing(3).foregroundStyle(LedgerStyle.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .transition(.ledgerReveal)
             }
             Button("隐私与数据说明", systemImage: "hand.raised") {
                 visibleCode = nil
@@ -301,6 +311,8 @@ struct FamilyView: View {
             }
         }
         .listRowSeparator(.hidden)
+        .ledgerMotion(value: amountsHidden)
+        .ledgerMotion(.feedback, value: store.needsCredentialSave)
     }
 
     private func deletion(_ info: FamilyInfo) -> some View {

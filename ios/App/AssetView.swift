@@ -11,6 +11,7 @@ struct AssetKindIcon: View {
         let foreground = contrast == .increased ? LedgerStyle.ink : style.color
         Image(systemName: style.symbol)
             .font(.headline)
+            .ledgerSymbol(kind)
             .foregroundStyle(selected ? LedgerStyle.forest : foreground)
             .frame(width: 42, height: 42)
             .background(selected ? LedgerStyle.honey : style.color.opacity(0.12), in: Circle())
@@ -62,16 +63,16 @@ struct AssetShortcut: View {
             .frame(maxWidth: .infinity, minHeight: horizontal ? 48 : 72)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .ledgerPress()
         .accessibilityIdentifier(id)
     }
 }
 
 struct AssetView: View {
     @EnvironmentObject private var store: Store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @SceneStorage("asset.amountsHidden") private var hidden = false
     @State private var panel: AssetPanel?
-    @State private var savedMovement: LedgerMovement?
     @State private var reviewingInclusion = false
     @State private var presentedAccountID: String?
     @State private var showingArchived = false
@@ -144,7 +145,10 @@ struct AssetView: View {
                     let allArchived = archived.count == store.accounts.count
                     if !allArchived && !reviewingInclusion {
                         Button {
-                            showingArchived.toggle()
+                            // 只对这次展开、收起做列表增删过渡，刷新与隐私切换保持即时。
+                            withAnimation(LedgerMotion.reveal.animation(reduceMotion: reduceMotion)) {
+                                showingArchived.toggle()
+                            }
                         } label: {
                             HStack {
                                 let included = archived.filter(\.included).count
@@ -155,13 +159,13 @@ struct AssetView: View {
                                         .foregroundStyle(LedgerStyle.secondary)
                                 }
                                 Spacer()
-                                Image(systemName: showingArchived ? "chevron.up" : "chevron.down")
+                                LedgerChevron(expanded: showingArchived)
                                     .font(.caption.bold())
                             }
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .ledgerPress()
                         .foregroundStyle(LedgerStyle.accent)
                         .accessibilityValue(showingArchived ? "已展开" : "已收起")
                         .accessibilityIdentifier("assets.archived")
@@ -180,12 +184,7 @@ struct AssetView: View {
         .contentMargins(.horizontal, 18, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .refreshable { await store.refresh() }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            AssetReceipt(movement: $savedMovement, hidden: hidden)
-        }
-        .sheet(item: $panel, onDismiss: restoreFocus) {
-            AssetSheet(panel: $0, hidden: $hidden, savedMovement: $savedMovement)
-        }
+        .modifier(AssetPresentation(panel: $panel, hidden: $hidden, onDismiss: restoreFocus))
         .onChange(of: allExcluded) { _, excluded in
             if !excluded { reviewingInclusion = false }
         }
@@ -198,12 +197,14 @@ struct AssetView: View {
             HStack {
                 Text("暂无账户计入总额").font(.headline)
                 Spacer()
-                AssetVisibilityButton(hidden: $hidden).buttonStyle(.plain)
+                AssetVisibilityButton(hidden: $hidden).ledgerPress()
             }
             Text(reviewingInclusion ? "选择下方账户，打开「计入家庭总额」并保存。" : "各账户余额仍保留，家庭资产和负债暂不汇总。")
                 .font(.subheadline).foregroundStyle(LedgerStyle.secondary).lineSpacing(3)
+                .ledgerReplacement(reviewingInclusion)
             Button(reviewingInclusion ? "结束检查" : "检查计入设置") { reviewingInclusion.toggle() }
                 .font(.subheadline.weight(.semibold))
+                .ledgerReplacement(reviewingInclusion)
                 .buttonStyle(.borderless)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("assets.reviewInclusion")
@@ -244,12 +245,13 @@ struct AssetView: View {
                                 }
                                 Image(systemName: reviewingInclusion ? "slider.horizontal.3" : "chevron.right")
                                     .foregroundStyle(.secondary).font(.caption.bold())
+                                    .ledgerSymbol(reviewingInclusion)
                             }
                             .padding(.vertical, 4)
                             .contentShape(Rectangle())
                         }
                         .foregroundStyle(LedgerStyle.ink)
-                        .buttonStyle(.plain)
+                        .ledgerPress()
                         .disabled(store.busy)
                         .accessibilityHint(reviewingInclusion ? "检查此账户的计入设置" : "查看账户变动")
                         .accessibilityIdentifier((reviewingInclusion ? "assets.include." : "assets.account.") + account.id)
@@ -265,7 +267,7 @@ struct AssetView: View {
 
     private func accountName(_ account: LedgerAccount) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(account.name).font(.headline)
+            Text(account.name).font(.headline).ledgerReplacement(account.name)
             if !account.included {
                 Text("不计入总额").font(.caption).foregroundStyle(.secondary)
             } else if account.archived {
@@ -286,6 +288,7 @@ struct AssetAmount: View {
             .font(font.monospacedDigit())
             .lineLimit(1)
             .minimumScaleFactor(0.5)
+            .ledgerNumber(hidden ? nil : balance)
     }
 }
 
@@ -308,13 +311,14 @@ private struct AssetCard: View {
                 }
                 Spacer()
                 AssetVisibilityButton(hidden: $hidden)
-                    .buttonStyle(.plain)
+                    .ledgerPress()
                     .background(LedgerStyle.sky, in: Circle())
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("家庭净资产").font(.subheadline)
                 Text(hidden ? "••••••" : LedgerMoney.display(summary.net))
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
+                    .ledgerNumber(hidden ? nil : summary.net)
                     .accessibilityIdentifier("assets.net")
             }
             let layout = typeSize.ledgerRow()
@@ -342,6 +346,7 @@ struct AssetVisibilityButton: View {
         } label: {
             Label(hidden ? "显示金额" : "隐藏金额", systemImage: hidden ? "eye.slash" : "eye")
                 .labelStyle(.iconOnly)
+                .ledgerSymbol(hidden)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
@@ -414,13 +419,17 @@ private struct AssetAnalysis: View {
                         .foregroundStyle(AssetKind.appearance(part.id).color)
                 }
                 .frame(height: 168)
+                .ledgerMotion(value: parts.map(\.id))
+                .ledgerMotion(value: parts.map(\.amount))
                 .accessibilityHidden(true)
                 .overlay {
                     VStack(spacing: 3) {
                         Text(debtSelected ? "总负债" : "总资产").font(.caption).foregroundStyle(.secondary)
+                            .ledgerReplacement(debtSelected)
                         Text(LedgerMoney.display(total))
                             .font(.subheadline.monospacedDigit().bold())
                             .foregroundStyle(LedgerStyle.ink)
+                            .ledgerNumber(total)
                     }
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
@@ -429,13 +438,16 @@ private struct AssetAnalysis: View {
                 }
                 ForEach(parts) { part in
                     let style = AssetKind.appearance(part.id)
+                    let share = part.amount / total
                     HStack {
                         Circle().fill(style.color).frame(width: 10, height: 10)
                         Text(style.title)
-                        Text((part.amount / total).formatted(.percent.precision(.fractionLength(0...1))))
-                            .font(.caption).foregroundStyle(.secondary)
+                        Text(share.formatted(.percent.precision(.fractionLength(0...1))))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .ledgerNumber(share)
                         Spacer()
                         Text(LedgerMoney.display(part.amount)).monospacedDigit()
+                            .ledgerNumber(part.amount)
                             .accessibilityIdentifier("assets.slice." + part.id)
                     }
                     .lineLimit(1).minimumScaleFactor(0.55)
@@ -472,15 +484,19 @@ private struct AssetAnalysis: View {
                 }
                 .chartYAxis(.hidden)
                 .frame(height: 130)
+                .ledgerMotion(value: metric)
+                .ledgerMotion(value: points.map(\.amount))
                 .accessibilityHidden(true)
                 ForEach(points.reversed()) { point in
-                    LabeledContent(point.id, value: LedgerMoney.display(point.amount))
-                        .monospacedDigit().minimumScaleFactor(0.55)
-                        .accessibilityIdentifier("assets.point." + point.id)
+                    LabeledContent(point.id) {
+                        Text(LedgerMoney.display(point.amount)).ledgerNumber(point.amount)
+                    }
+                    .monospacedDigit().minimumScaleFactor(0.55)
+                    .accessibilityIdentifier("assets.point." + point.id)
                 }
             }
         } header: {
-            Text(metric.rawValue + "变化")
+            Text(metric.rawValue + "变化").ledgerReplacement(metric)
         } footer: {
             Text("按当前计入设置回算月末余额，显示最近六个有记录的月份。")
         }
@@ -505,7 +521,32 @@ enum AssetPanel: Identifiable {
     }
 }
 
-struct AssetSheet: View {
+// 列表和详情共用同一关闭时机。回执的撤销倒计时从编辑器完全退出后开始。
+struct AssetPresentation: ViewModifier {
+    @Binding var panel: AssetPanel?
+    @Binding var hidden: Bool
+    var onDismiss: () -> Void = {}
+    @State private var pending: LedgerMovement?
+    @State private var receipt: LedgerMovement?
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                AssetReceipt(movement: $receipt, hidden: hidden)
+            }
+            .sheet(item: $panel, onDismiss: {
+                if let pending {
+                    receipt = pending
+                    self.pending = nil
+                }
+                onDismiss()
+            }) { panel in
+                AssetSheet(panel: panel, hidden: $hidden, savedMovement: $pending)
+            }
+    }
+}
+
+private struct AssetSheet: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
     let panel: AssetPanel

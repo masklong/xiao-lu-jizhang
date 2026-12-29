@@ -76,6 +76,26 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(second.accounts.isEmpty)
     }
 
+    func testAccountHistoryStaysWithItsAccountAndSnapshot() async throws {
+        let card = LedgerAccount(name: "信用卡", kind: "credit", opening: -5000, revision: 1)
+        let repayment = LedgerMovement(kind: "transfer", accountId: cash.id, toAccountId: card.id, amount: 1200,
+                                       date: "2026-05-31", note: "", revision: 1)
+        let original = fixture()
+        let workspace = LedgerWorkspace(books: original.books, accounts: [cash, card], entries: original.entries,
+                                        budgets: original.budgets, movements: [repayment])
+        let snapshot = try WorkspaceSnapshot(workspace)
+        let expected: [Decimal] = [-1200, -1230, -640]
+        XCTAssertEqual(snapshot.accountHistory(for: cash).map(\.amount), expected)
+        XCTAssertEqual(snapshot.accountHistory(for: cash).first?.title, "转出至 信用卡")
+        XCTAssertEqual(snapshot.accountHistory(for: card).map(\.amount), [1200])
+        XCTAssertEqual(snapshot.accountHistory(for: cash).map(\.amount), expected)
+
+        // 撤销后同一个账户只能读到新快照的两条跨账本流水。
+        let refreshed = try WorkspaceSnapshot(original)
+        XCTAssertEqual(refreshed.accountHistory(for: cash).map(\.amount), [-1230, -640])
+        XCTAssertEqual(snapshot.accountHistory(for: cash).map(\.amount), expected)
+    }
+
     func testBadSnapshotsLeaveAllPriorBalancesAndRecordsIntact() async throws {
         let store = Store(load: session, save: { _ in XCTFail() })
         let good = fixture()

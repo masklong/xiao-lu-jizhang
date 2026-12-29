@@ -18,11 +18,17 @@ struct FamilyLedger: App {
     var body: some Scene {
         WindowGroup {
             NavigationStack {
-                if let session = store.session {
-                    Book(session: session)
-                } else {
-                    Welcome()
+                // 切换身份立即撤下旧内容，后台隐私遮罩始终在动画范围之外。
+                ZStack {
+                    if let session = store.session {
+                        Book(session: session)
+                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                    } else {
+                        Welcome()
+                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                    }
                 }
+                .ledgerMotion(.feedback, value: store.session != nil)
             }
             .reportErrors(store)
             .environmentObject(store)

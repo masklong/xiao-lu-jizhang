@@ -7,7 +7,7 @@ struct BudgetView: View {
     @State private var unit = ReportPeriod.Unit.month
     @State private var draft: BudgetDraft?
     @State private var detail: ReportDetail?
-    @State private var copyReceipt: String?
+    @State private var copyReceipt: LedgerReceipt?
     @AccessibilityFocusState private var totalFocused: Bool
 
     var body: some View {
@@ -26,24 +26,9 @@ struct BudgetView: View {
         .sheet(item: $draft, onDismiss: { totalFocused = true }) { BudgetEditor(draft: $0) }
         .sheet(item: $detail, onDismiss: { totalFocused = true }) { ReportEntries(detail: $0) }
         .overlay(alignment: .bottom) {
-            if let copyReceipt {
-                Label(copyReceipt, systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(LedgerStyle.onAccent)
-                    .padding(.horizontal, 18).padding(.vertical, 12)
-                    .background(LedgerStyle.accent, in: RoundedRectangle(cornerRadius: 20))
-                    .padding(.horizontal, 18).padding(.bottom, 10)
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("budget.copied")
-                    .onAppear { AccessibilityNotification.Announcement(copyReceipt).post() }
-            }
+            LedgerConfirmation(receipt: $copyReceipt, identifier: "budget.copied", duration: .seconds(3))
         }
-        .sensoryFeedback(.success, trigger: copyReceipt) { _, new in new != nil }
-        .task(id: copyReceipt) {
-            guard copyReceipt != nil else { return }
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            copyReceipt = nil
-        }
+        .sensoryFeedback(.success, trigger: copyReceipt?.id) { _, new in new != nil }
         .onChange(of: month) { _, _ in copyReceipt = nil }
         .onChange(of: unit) { _, _ in copyReceipt = nil }
         .onChange(of: store.currentBook?.id) { _, _ in
@@ -57,6 +42,7 @@ struct BudgetView: View {
             if let usage = summary.total {
                 HStack {
                     Text(usage.exceeded ? "预算已超出" : "预算剩余").font(.headline)
+                        .ledgerReplacement(usage.exceeded)
                     Spacer()
                     editButton(summary).accessibilityFocused($totalFocused)
                 }
@@ -64,6 +50,7 @@ struct BudgetView: View {
                     .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
                     .foregroundStyle(usage.exceeded ? Color.red : LedgerStyle.ink)
                     .lineLimit(1).minimumScaleFactor(0.5)
+                    .ledgerNumber(abs(usage.balance))
                     .accessibilityIdentifier("budget.remaining")
                 BudgetProgress(usage: usage)
                 row {
@@ -76,6 +63,7 @@ struct BudgetView: View {
                     if !typeSize.isAccessibilitySize { Spacer(minLength: 6) }
                     if summary.spent > 0 { detailsButton(summary) }
                 }
+                .ledgerMotion(value: usage.balance > 0)
             } else {
                 // 没有总预算时先显示真实支出，可复制上期计划时优先提供复制入口。
                 row {
@@ -92,6 +80,7 @@ struct BudgetView: View {
                 } else if !summary.categories.isEmpty {
                     Text("已设 \(summary.categories.count) 类预算，尚无总限额")
                         .font(.subheadline).foregroundStyle(LedgerStyle.secondary)
+                        .ledgerNumber(Decimal(summary.categories.count))
                         .accessibilityIdentifier("budget.categoryOnly")
                 } else {
                     Text("设好总额，就能看到剩余预算和每天可用的钱。")
@@ -103,6 +92,9 @@ struct BudgetView: View {
         .padding(18)
         .foregroundStyle(LedgerStyle.ink)
         .ledgerHero()
+        .ledgerMotion(value: summary.total != nil)
+        .ledgerMotion(value: summary.previousKey)
+        .ledgerMotion(value: summary.spent > 0)
         categoryBudgets(summary)
     }
 
@@ -118,7 +110,7 @@ struct BudgetView: View {
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .ledgerPress()
         .foregroundStyle(LedgerStyle.accent)
         .accessibilityIdentifier("budget.details")
     }
@@ -144,7 +136,7 @@ struct BudgetView: View {
                     guard store.currentBook?.id == summary.bookID,
                           ReportPeriod(unit, containing: month)?.key == summary.period.key else { return }
                     switch outcome {
-                    case .copied(let message): copyReceipt = message
+                    case .copied(let message): copyReceipt = LedgerReceipt(message: message)
                     case .refreshed: store.bookNotice = "已同步本期预算，请核对金额。"
                     }
                 }
@@ -155,6 +147,7 @@ struct BudgetView: View {
             Label(title, systemImage: "doc.on.doc")
                 .opacity(waiting ? 0 : 1)
                 .overlay { if waiting { ProgressView().controlSize(.small) } }
+                .ledgerMotion(.feedback, value: waiting)
                 .accessibilityLabel(waiting ? "正在复制" : title)
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 48)
@@ -180,7 +173,7 @@ struct BudgetView: View {
                 .background(primary ? LedgerStyle.accent : LedgerStyle.sky, in: Capsule())
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .ledgerPress()
         .disabled(store.busy)
         .accessibilityIdentifier(total ? "budget.total" : "budget.add")
     }
@@ -210,6 +203,8 @@ struct BudgetView: View {
         }
         .padding(16)
         .ledgerPanel()
+        .ledgerMotion(value: summary.categories.map(\.id))
+        .ledgerMotion(value: summary.limits.excess != nil)
     }
 
     private func category(_ usage: BudgetUsage, in summary: BudgetSummary) -> some View {
@@ -240,7 +235,8 @@ struct BudgetView: View {
                         .accessibilityIdentifier("budget.details.\(name)")
                     }
                 }
-                .buttonStyle(.plain)
+                .ledgerPress()
+                .ledgerMotion(.feedback, value: usage.spent > 0)
                 .foregroundStyle(LedgerStyle.accent)
             }
             .font(.subheadline.weight(.semibold))
@@ -248,9 +244,11 @@ struct BudgetView: View {
             BudgetProgress(usage: usage)
             row {
                 Text("已用 \(LedgerMoney.display(usage.spent)) / \(LedgerMoney.display(usage.limit))")
+                    .ledgerReplacement([usage.spent, usage.limit])
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
                 Text((usage.exceeded ? "超支 " : "剩余 ") + LedgerMoney.display(abs(usage.balance)))
                     .foregroundStyle(usage.exceeded ? Color.red : LedgerStyle.accent)
+                    .ledgerReplacement(usage.balance)
             }
             .font(.footnote)
             .fixedSize(horizontal: false, vertical: true)
@@ -263,42 +261,52 @@ private struct LimitDisclosure: View {
     let limits: BudgetLimits
     let difference: Decimal?
     @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                expanded.toggle()
+                withAnimation(LedgerMotion.reveal.animation(reduceMotion: reduceMotion)) { expanded.toggle() }
             } label: {
                 HStack(spacing: 6) {
                     if let difference {
                         Text("分类限额合计比总预算高 \(LedgerMoney.display(difference))")
+                            .ledgerNumber(difference)
                     } else {
                         Text("预览 \(limits.period) 的预算")
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption.bold())
+                    LedgerChevron(expanded: expanded).font(.caption.bold())
                 }
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(LedgerStyle.accent)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .ledgerPress()
             .accessibilityValue(expanded ? "已展开" : "已收起")
             .accessibilityIdentifier(difference == nil ? "budget.preview" : "budget.checkLimits")
             if expanded {
-                LabeledContent("总预算", value: limits.total.map { LedgerMoney.display(Decimal($0.amount)) } ?? "未设置")
-                if !limits.categories.isEmpty {
-                    LabeledContent("分类限额合计", value: LedgerMoney.display(limits.categorySum))
-                    ForEach(limits.categories) { item in
-                        LabeledContent(item.category, value: LedgerMoney.display(Decimal(item.amount)))
+                VStack(alignment: .leading, spacing: 8) {
+                    let total = limits.total.map { Decimal($0.amount) }
+                    LabeledContent("总预算", value: total.map(LedgerMoney.display) ?? "未设置")
+                        .ledgerNumber(total)
+                    if !limits.categories.isEmpty {
+                        let sum = limits.categorySum
+                        LabeledContent("分类限额合计", value: LedgerMoney.display(sum))
+                            .ledgerNumber(sum)
+                        ForEach(limits.categories) { item in
+                            LabeledContent(item.category, value: LedgerMoney.display(Decimal(item.amount)))
+                                .ledgerNumber(Decimal(item.amount))
+                                .foregroundStyle(LedgerStyle.secondary)
+                        }
+                    }
+                    if difference != nil {
+                        Text("这是限额之间的差额，不代表实际消费超支。").font(.footnote)
                             .foregroundStyle(LedgerStyle.secondary)
                     }
                 }
-                if difference != nil {
-                    Text("这是限额之间的差额，不代表实际消费超支。").font(.footnote)
-                        .foregroundStyle(LedgerStyle.secondary)
-                }
+                .transition(.ledgerReveal)
             }
         }
         .font(.subheadline.monospacedDigit())
@@ -309,14 +317,17 @@ private struct BudgetProgress: View {
     let usage: BudgetUsage
 
     var body: some View {
+        let ratio = usage.ratio
         HStack(spacing: 10) {
-            ProgressView(value: min(1, NSDecimalNumber(decimal: usage.ratio).doubleValue))
+            ProgressView(value: min(1, NSDecimalNumber(decimal: ratio).doubleValue))
                 .tint(usage.exceeded ? .orange : LedgerStyle.accent)
+                .ledgerMotion(value: ratio)
                 .accessibilityHidden(true)
-            Text(usage.ratio, format: .percent.precision(.fractionLength(0...1)))
+            Text(ratio, format: .percent.precision(.fractionLength(0...1)))
                 .font(.subheadline.monospacedDigit().weight(.medium))
+                .ledgerNumber(ratio)
                 .accessibilityLabel("预算使用率")
-                .accessibilityValue(usage.ratio.formatted(.percent.precision(.fractionLength(0...1))))
+                .accessibilityValue(ratio.formatted(.percent.precision(.fractionLength(0...1))))
         }
     }
 }

@@ -25,7 +25,6 @@ enum LedgerTab: String {
 // 四个目的地共用图标基线，居中的记账键独立执行操作，不改变所选页面。
 struct LedgerNavigation: View {
     @EnvironmentObject private var store: Store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var tab: LedgerTab
     let add: () -> Void
     @Namespace private var highlight
@@ -49,7 +48,8 @@ struct LedgerNavigation: View {
             item(.budget)
             item(.assets)
         }
-        .buttonStyle(.plain)
+        .ledgerPress()
+        .ledgerMotion(.selection, value: tab)
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background(LedgerStyle.surface.ignoresSafeArea(edges: .bottom))
@@ -60,11 +60,13 @@ struct LedgerNavigation: View {
         let active = tab == destination
         let id = destination == .analysis ? "stats" : destination.rawValue
         return Button {
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { tab = destination }
+            guard tab != destination else { return }
+            tab = destination
         } label: {
             VStack(spacing: 3) {
                 Image(systemName: destination.symbol)
                     .symbolVariant(active ? .fill : .none)
+                    .ledgerSymbol(active)
                     .font(.system(size: 20, weight: .medium))
                     .frame(width: 44, height: 26)
                     .background {

@@ -27,7 +27,9 @@
 
 ## 界面与系统兼容
 
-默认使用浅色界面。点右上角家庭按钮，在「这台设备」中选择浅色、深色或跟随系统。主卡片优先显示本月支出，长金额或大字号时让出插画位置。选择分类时同时显示勾选标识，动效尊重系统的「减弱动态效果」设置。
+默认使用浅色界面。点右上角家庭按钮，在「这台设备」中选择浅色、深色或跟随系统。主卡片优先显示本月支出，长金额或大字号时让出插画位置。选择分类时同时显示勾选标识。
+
+按压、选中、数字更新和展开收起共用 `ios/App/LedgerMotion.swift` 中的节奏。拖动图表时游标直接跟手，点按时才短暂过渡。开启系统「减弱动态效果」后关闭自定义动画，保留选中标识和操作反馈。隐藏金额和收起凭据时立即移除原文。
 
 **查看明细**　长按账本名可查看全名，点按切换账本。点月份可直接选年、月，或回到本月。日期旁列出当天收入与支出。用「全部」切换收支方向，或点放大镜按分类、记账人、备注、账户名称及准确金额（元）搜索。筛选会更新可见笔数和每日小计，整月收支保持不变。若当月没有匹配、同一账本其他月份有结果，可一键查看，编辑后仍保留搜索条件。长备注可在行内展开，月卡金额显示放大镜时可点开核对完整值。
 
@@ -85,6 +87,7 @@ read -r simulator
 | 金额、跨月、分类汇总 | `ios/App/LedgerSummary.swift` | `OverviewTests` |
 | 会话校验、凭据更新失败与重试 | `ios/App/Store.swift` | `StoreTests` |
 | 草稿冲突、归档、跨设备删除、慢读取与丢响应核对 | `ios/App/EntryForm.swift`、`ios/App/Store.swift` | `EntryRecoveryTests`、`ConcurrentEntryTests` 和 `LedgerFlowTests`。仅隔离测试服务的 `/probe` 路径会注入故障 |
+| 减弱动态效果、搜索重开和拖动选点 | `ios/App/LedgerMotion.swift`、`EntrySearch.swift`、`AnalysisCharts.swift` | `MotionTests`、`AnalysisTests` 和 `LedgerFlowTests.testChartScrubbingAndSearchReentry` |
 | 多账本切换、关联账户、还款、调账、预算、图表、记账与换机 | `ios/App` | `LedgerFlowTests` 连接本机 HTTP 服务 |
 
 升级前先停止写入并备份 SQLite 库。新版服务首次启动会在事务中升级至数据库版本 3，保留账目、修订号和已有凭据，添加同步版本与关联索引。早期单账本数据仍迁至家庭主账本。请勿用旧服务直接打开升级后的数据库，回退时使用升级前的备份并核对之后的新增数据。

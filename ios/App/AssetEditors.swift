@@ -4,6 +4,7 @@ struct AssetAccountEditor: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var original: LedgerAccount
     @State private var account: LedgerAccount
     @State private var opening = ""
@@ -50,6 +51,7 @@ struct AssetAccountEditor: View {
 
     var body: some View {
         let name = account.name.trimmed
+        let nameTooLong = name.unicodeScalars.count > 32
         let duplicate = store.accounts.first { $0.id != account.id && $0.name == name }
         let updated = store.accounts.first { $0.id == account.id && $0 != original }
         Form {
@@ -76,7 +78,7 @@ struct AssetAccountEditor: View {
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("account.name")
                 }
-                if name.unicodeScalars.count > 32 {
+                if nameTooLong {
                     Text("账户名称最多 32 个字符").font(.footnote).foregroundStyle(.red)
                 } else if let duplicate {
                     Text(duplicate.archived ? "同名账户已归档，可在「已归档」中恢复。" : "已有同名账户，请换个名称。")
@@ -88,9 +90,12 @@ struct AssetAccountEditor: View {
                 }
                 if creating, let amount, amount != 0 {
                     Button {
-                        showingOpeningHelp.toggle()
+                        withAnimation(LedgerMotion.reveal.animation(reduceMotion: reduceMotion)) {
+                            showingOpeningHelp.toggle()
+                        }
                     } label: {
                         Label("怎样避免重复计算旧流水？", systemImage: showingOpeningHelp ? "chevron.up.circle" : "info.circle")
+                            .ledgerSymbol(showingOpeningHelp)
                             .frame(minHeight: 44)
                     }
                     .buttonStyle(.borderless)
@@ -111,6 +116,7 @@ struct AssetAccountEditor: View {
             }
             .listRowSeparator(.hidden)
             .listRowBackground(LedgerRowBackground())
+            .ledgerMotion(.feedback, value: nameTooLong || duplicate != nil)
             if creating {
                 Section("账户类型") {
                     let columns = Array(repeating: GridItem(.flexible()), count: typeSize.isAccessibilitySize ? 2 : 4)
@@ -139,6 +145,7 @@ struct AssetAccountEditor: View {
         .scrollContentBackground(.hidden)
         .ledgerScene()
         .scrollDismissesKeyboard(.interactively)
+        .ledgerMotion(.reveal, value: updated != nil)
         .navigationTitle(creating ? "添加账户" : "编辑账户")
         .alert("不计入家庭总额？", isPresented: $confirmingExclusion) {
             Button("确认不计入") { account.included = false }
@@ -171,6 +178,7 @@ struct AssetAccountEditor: View {
                                 .symbolRenderingMode(.palette)
                                 .foregroundStyle(.white, LedgerStyle.action)
                                 .background(.white, in: Circle())
+                                .transition(.ledgerCheck)
                                 .accessibilityHidden(true)
                         }
                     }
@@ -182,8 +190,9 @@ struct AssetAccountEditor: View {
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
+            .ledgerMotion(.selection, value: selected)
         }
-        .buttonStyle(.plain)
+        .ledgerPress()
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("account.kind." + kind)
     }
@@ -218,6 +227,7 @@ private struct AssetMoneyField: View {
                 .accessibilityIdentifier(identifier)
             if focus == .amount { HideKeyboardButton(focus: $focus) }
         }
+        .ledgerMotion(.feedback, value: focus == .amount)
         .frame(minHeight: 44)
         .font(.system(.title2, design: .rounded, weight: .semibold).monospacedDigit())
     }
@@ -245,10 +255,14 @@ private struct AssetSignedInput: View {
             .frame(maxWidth: title == nil ? .infinity : 172)
         }
         .listRowSeparator(.hidden)
-        AssetMoneyField(text: $text, identifier: identifier)
-        if let error = LedgerMoney.inputError(text, allowZero: true) {
-            Text(error).font(.footnote).foregroundStyle(.red)
+        let error = LedgerMoney.inputError(text, allowZero: true)
+        Group {
+            AssetMoneyField(text: $text, identifier: identifier)
+            if let error {
+                Text(error).font(.footnote).foregroundStyle(.red).ledgerReplacement(error)
+            }
         }
+        .ledgerMotion(.feedback, value: error != nil)
     }
 }
 
@@ -256,7 +270,7 @@ struct AssetMovementEditor: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var reversed = false
     @State private var id = UUID().uuidString.lowercased()
     @State private var source: String
     @State private var destination: String
@@ -351,11 +365,16 @@ struct AssetMovementEditor: View {
         Form {
             if let balance = checkedBalance {
                 balanceSection(active, balance: balance)
+                    .ledgerMotion(.reveal, value: latestBalance != nil)
                 Section("调整后的余额") {
                     AssetSignedInput(text: $text, negative: $negative, identifier: "movement.amount")
                     if latestBalance == nil, let value = movement, !hidden {
-                        LabeledContent(value.amount > 0 ? "调增" : "调减",
-                                       value: LedgerMoney.display(abs(Decimal(value.amount))))
+                        let difference = abs(Decimal(value.amount))
+                        LabeledContent {
+                            Text(LedgerMoney.display(difference)).monospacedDigit().ledgerNumber(difference)
+                        } label: {
+                            Text(value.amount > 0 ? "调增" : "调减").ledgerReplacement(value.amount > 0)
+                        }
                     } else if latestBalance == nil, movement == nil, !noteTooLong,
                               active.contains(where: { $0.id == source }),
                               let target = AssetBalance.signed(text, negative: negative) {
@@ -370,19 +389,17 @@ struct AssetMovementEditor: View {
                     let layout = typeSize.ledgerRow(spacing: 8)
                     layout {
                         accountMenu(active, from: true, movement: movement)
-                        Button {
-                            let previous = source
-                            source = destination
-                            destination = previous
-                        } label: {
+                        Button(action: swapAccounts) {
                             Label("互换转出与转入账户", systemImage: typeSize.isAccessibilitySize ? "arrow.up.arrow.down" : "arrow.left.arrow.right")
                                 .labelStyle(.iconOnly)
                                 .font(.body.weight(.semibold))
+                                .rotationEffect(.degrees(reversed ? 180 : 0))
+                                .ledgerMotion(.change, value: reversed)
                                 .frame(width: 44, height: 44)
                                 .foregroundStyle(LedgerStyle.accent)
                                 .background(LedgerStyle.sky, in: Circle())
                         }
-                        .buttonStyle(.plain)
+                        .ledgerPress()
                         .disabled(source.isEmpty || destination.isEmpty)
                         .accessibilityIdentifier("movement.swap")
                         accountMenu(active, from: false, movement: movement)
@@ -397,13 +414,18 @@ struct AssetMovementEditor: View {
                     }
                 }
                 .listRowBackground(LedgerRowBackground())
-                Section(repaying ? "还款金额" : "转账金额") {
+                let error = LedgerMoney.inputError(text)
+                Section {
                     AssetMoneyField(text: transferInput, identifier: "movement.amount")
-                    if let error = LedgerMoney.inputError(text) {
-                        Text(error).font(.footnote).foregroundStyle(.red)
+                    if let error {
+                        Text(error).font(.footnote).foregroundStyle(.red).ledgerReplacement(error)
                     }
                     repaymentControls(target, active: active)
+                } header: {
+                    Text(repaying ? "还款金额" : "转账金额").ledgerReplacement(repaying)
                 }
+                .ledgerMotion(.feedback, value: error != nil)
+                .ledgerMotion(.feedback, value: filledDebt != nil)
                 .listRowBackground(LedgerRowBackground())
             }
             Section {
@@ -420,6 +442,7 @@ struct AssetMovementEditor: View {
             }
             .listRowSeparator(.hidden)
             .listRowBackground(LedgerRowBackground())
+            .ledgerMotion(.feedback, value: noteTooLong)
         }
         .scrollContentBackground(.hidden)
         .ledgerScene()
@@ -431,7 +454,12 @@ struct AssetMovementEditor: View {
             if resolution == .repaymentChanged { resolution = nil }
         }
         .disabled(blocked)
-        .safeAreaInset(edge: .top, spacing: 0) { recovery }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                recovery.transition(.ledgerReveal)
+            }
+            .ledgerMotion(.reveal, value: resolution)
+        }
         .editorActions("movement", busy: store.busy, dismiss: dismiss,
                        canSave: !blocked && movement != nil && latestBalance == nil,
                        changed: changed, unconfirmed: unconfirmed) {
@@ -562,17 +590,25 @@ struct AssetMovementEditor: View {
         }
     }
 
+    // 菜单选中另一端和点箭头走同一路径，仅互换时转动方向标识。
+    private func swapAccounts() {
+        let previous = source
+        source = destination
+        destination = previous
+        reversed.toggle()
+    }
+
     private func accountMenu(_ active: [LedgerAccount], from: Bool, movement: LedgerMovement?) -> some View {
         let selected = from ? source : destination
         let account = active.first { $0.id == selected }
         return Menu {
             ForEach(active) { account in
                 Button {
-                    if from {
-                        if destination == account.id { destination = source }
+                    if account.id == (from ? destination : source) {
+                        swapAccounts()
+                    } else if from {
                         source = account.id
                     } else {
-                        if source == account.id { source = destination }
                         destination = account.id
                     }
                 } label: {
@@ -588,8 +624,7 @@ struct AssetMovementEditor: View {
                         .multilineTextAlignment(.leading)
                         .font(.headline)
                         .lineLimit(2).minimumScaleFactor(0.8)
-                        .contentTransition(.opacity)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: selected)
+                        .ledgerReplacement(account?.name)
                     Image(systemName: "chevron.down").font(.caption.bold()).accessibilityHidden(true)
                 }
                 // 预览和资产页共用已校验的账面余额；隐藏状态不将金额放入视图或朗读内容。
@@ -597,7 +632,9 @@ struct AssetMovementEditor: View {
                    let change = AssetBalance.changes(movement).first(where: { $0.id == selected }) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("转后余额").font(.caption)
+                        // 切换账户后直接显示该账户的余额，同一账户内才滚动数字。
                         AssetAmount(balance: balance + change.amount, hidden: false, font: .footnote.weight(.medium))
+                            .id(selected)
                     }
                     .foregroundStyle(LedgerStyle.secondary)
                     .accessibilityElement(children: .combine)
@@ -606,7 +643,7 @@ struct AssetMovementEditor: View {
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .ledgerPress()
         .accessibilityIdentifier(from ? "movement.from" : "movement.to")
     }
 }

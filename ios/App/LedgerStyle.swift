@@ -55,8 +55,9 @@ struct LedgerMetric: View {
     var body: some View {
         VStack(alignment: .leading, spacing: spacing) {
             Text(title).font(.subheadline).foregroundStyle(LedgerStyle.ink.opacity(opacity))
+                .ledgerReplacement(title)
             Text(amount.map(LedgerMoney.display) ?? "••••••")
-                .font(font.monospacedDigit()).accessibilityIdentifier(id)
+                .font(font.monospacedDigit()).ledgerNumber(amount).accessibilityIdentifier(id)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -113,6 +114,7 @@ struct CategoryIcon: View {
         let style = LedgerCategory.appearance(category)
         let foreground = contrast == .increased ? LedgerStyle.ink : style.color
         Image(systemName: style.symbol)
+            .contentTransition(.opacity)
             .font(.system(size: 18, weight: .semibold))
             .foregroundStyle(selected ? LedgerStyle.forest : foreground)
             .frame(width: 42, height: 42)

@@ -9,6 +9,9 @@ struct AnalysisTrend: View {
     @State private var selection = TrendSelection.automatic
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    // 最高刻度以网格线为中心，给上半行留出空间，避免图形淡换时被容器裁掉。
+    @ScaledMetric(relativeTo: .caption2) private var axisInset: CGFloat = 9
+
     private var labels: [Double] {
         let steps = typeSize.isAccessibilitySize ? 2 : 5
         guard points.count > steps + 2 else { return points.map { Double($0.id) } }
@@ -23,122 +26,55 @@ struct AnalysisTrend: View {
     }
 
     var body: some View {
-        let current = selection.highlighted(in: points)
         VStack(alignment: .leading, spacing: 8) {
-            Chart {
-                ForEach(points) { point in
-                    marks(point)
-                }
-                if let current {
-                    if !bars || selection != .automatic {
-                        RuleMark(x: .value("所选位置", Double(current.id)))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
-                            .foregroundStyle(LedgerStyle.ink.opacity(0.38))
-                            .accessibilityHidden(true)
-                    }
-                    if !bars {
-                        PointMark(x: .value("周期", Double(current.id)), y: .value("金额", current.yuan))
-                            .symbol {
-                                Circle().fill(LedgerStyle.honey)
-                                    .stroke(LedgerStyle.accent, lineWidth: 2)
-                                    .frame(width: 10, height: 10)
-                            }
-                            .accessibilityHidden(true)
-                    }
-                }
+            // 折线和柱图共用同一选点，只淡换图形，不对每个数据点插值。
+            ZStack {
+                plot.id(bars).transition(.opacity)
             }
-            .chartXScale(domain: domain)
-            .chartYScale(domain: .automatic(includesZero: true))
-            .chartXAxis {
-                AxisMarks(values: labels) { value in
-                    if let x = value.as(Double.self), let index = Int(exactly: x), points.indices.contains(index) {
-                        AxisValueLabel(anchor: .top) {
-                            Text(points[index].label)
-                                .font(.caption2)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.65)
-                                .foregroundStyle(LedgerStyle.secondary)
-                        }
-                    }
-                }
-            }
-            .chartYAxis {
-                AxisMarks(position: .leading, values: .automatic(minimumStride: 0.01, desiredCount: 4)) { value in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6, dash: [3, 4]))
-                        .foregroundStyle(LedgerStyle.ink.opacity(0.12))
-                    AxisValueLabel {
-                        if let amount = value.as(Double.self) {
-                            Text(amount, format: .number.notation(.compactName).precision(.fractionLength(0...2)))
-                                .font(.caption2)
-                                .foregroundStyle(LedgerStyle.secondary)
-                        }
-                    }
-                }
-            }
-            .chartOverlay { proxy in
-                GeometryReader { geometry in
-                    if let area = proxy.plotFrame {
-                        let frame = geometry[area]
-                        // 单击同一位置可取消。横向滑动连续读数，纵向滑动仍留给外部页面。
-                        Color.clear.contentShape(Rectangle())
-                            .onTapGesture { location in
-                                select(location, frame: frame, proxy: proxy, tapping: true)
-                            }
-                            .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { drag in
-                                guard abs(drag.translation.width) > abs(drag.translation.height) else { return }
-                                select(drag.location, frame: frame, proxy: proxy, tapping: false)
-                            })
-                            .accessibilityHidden(true)
-                    }
-                }
-            }
-            .frame(height: typeSize.isAccessibilitySize ? 188 : 144)
-            let layout = typeSize.ledgerRow()
-            layout {
-                if let current {
-                    Text("\(current.title(for: unit)) · \(LedgerMoney.display(current.amount))")
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(LedgerStyle.ink)
-                        .accessibilityIdentifier("analysis.highlight")
-                } else {
-                    Text(unit == .day ? "按记账顺序，点图看金额" : "点图看金额，再点取消")
-                        .font(.footnote).foregroundStyle(LedgerStyle.secondary)
-                }
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
-                if current != nil {
-                    Button { selection = .cleared } label: {
-                        Label("取消选点", systemImage: "xmark.circle.fill")
-                            .labelStyle(.iconOnly)
-                            .foregroundStyle(LedgerStyle.secondary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("analysis.clearPoint")
-                }
-                let target = current.flatMap { $0.amount > 0 ? $0 : nil }
-                Button {
-                    inspect(target)
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(target == nil ? "本期明细" : "查看明细")
-                        Image(systemName: "chevron.right").font(.caption.bold())
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(LedgerStyle.accent)
-                .accessibilityIdentifier(target == nil ? "analysis.allEntries" : "analysis.inspectPoint")
-            }
+            .ledgerMotion(.feedback, value: bars)
+            TrendReadout(points: points, unit: unit, selection: $selection, inspect: inspect)
         }
     }
 
-    private func select(_ location: CGPoint, frame: CGRect, proxy: ChartProxy, tapping: Bool) {
-        guard frame.contains(location), let position = proxy.value(atX: location.x - frame.minX, as: Double.self) else { return }
-        selection.select(at: position, in: points, tapping: tapping)
+    private var plot: some View {
+        Chart {
+            ForEach(points) { point in
+                marks(point)
+            }
+        }
+        .chartXScale(domain: domain)
+        .chartYScale(domain: .automatic(includesZero: true))
+        .chartXAxis {
+            AxisMarks(values: labels) { value in
+                if let x = value.as(Double.self), let index = Int(exactly: x), points.indices.contains(index) {
+                    AxisValueLabel(anchor: .top) {
+                        Text(points[index].label)
+                            .font(.caption2)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                            .foregroundStyle(LedgerStyle.secondary)
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(minimumStride: 0.01, desiredCount: 4)) { value in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6, dash: [3, 4]))
+                    .foregroundStyle(LedgerStyle.ink.opacity(0.12))
+                AxisValueLabel {
+                    if let amount = value.as(Double.self) {
+                        Text(amount, format: .number.notation(.compactName).precision(.fractionLength(0...2)))
+                            .font(.caption2)
+                            .foregroundStyle(LedgerStyle.secondary)
+                    }
+                }
+            }
+        }
+        .chartOverlay { proxy in
+            TrendGuide(proxy: proxy, points: points, bars: bars, selection: $selection)
+        }
+        .frame(height: typeSize.isAccessibilitySize ? 188 : 144)
+        .padding(.top, axisInset)
     }
 
     @ChartContentBuilder
@@ -169,9 +105,125 @@ struct AnalysisTrend: View {
     }
 }
 
+// 拖动只更新游标和读数，不让整条折线、坐标轴和每笔辅助说明跟着重算。
+private struct TrendGuide: View {
+    let proxy: ChartProxy
+    let points: [TrendPoint]
+    let bars: Bool
+    @Binding var selection: TrendSelection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let area = proxy.plotFrame {
+                let frame = geometry[area]
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture { location in
+                        select(location, frame: frame, tapping: true)
+                    }
+                    .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { drag in
+                        guard abs(drag.translation.width) > abs(drag.translation.height) else { return }
+                        select(drag.location, frame: frame, tapping: false)
+                    })
+                if let point = selection.highlighted(in: points), !bars || selection != .automatic,
+                   let position = proxy.position(for: (x: Double(point.id), y: point.yuan)) {
+                    let x = frame.minX + position.x
+                    Path { path in
+                        path.move(to: CGPoint(x: 0, y: frame.minY))
+                        path.addLine(to: CGPoint(x: 0, y: frame.maxY))
+                    }
+                    .stroke(LedgerStyle.ink.opacity(0.38), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                    .offset(x: x)
+                    .allowsHitTesting(false)
+                    if !bars {
+                        Circle().fill(LedgerStyle.honey)
+                            .stroke(LedgerStyle.accent, lineWidth: 2)
+                            .frame(width: 10, height: 10)
+                            .position(x: x, y: frame.minY + position.y)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func select(_ location: CGPoint, frame: CGRect, tapping: Bool) {
+        guard frame.contains(location), let position = proxy.value(atX: location.x - frame.minX, as: Double.self) else { return }
+        var next = selection
+        next.select(at: position, in: points, tapping: tapping)
+        guard next != selection else { return }
+        // 只给点按加过渡。横向拖动随手指立即更新，也能打断上一轮点按。
+        let animation = tapping ? LedgerMotion.feedback.animation(reduceMotion: reduceMotion) : nil
+        withAnimation(animation) { selection = next }
+    }
+}
+
+private struct TrendReadout: View {
+    let points: [TrendPoint]
+    let unit: ReportPeriod.Unit
+    @Binding var selection: TrendSelection
+    let inspect: (TrendPoint?) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let current = selection.highlighted(in: points)
+        // 横排时让读数保持同一基线，滑过大额与零值时不换行。大字号让读数独占一行。
+        let stacked = typeSize >= .xxLarge
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+        layout {
+            if let current {
+                Text("\(current.title(for: unit)) · \(LedgerMoney.display(current.amount))")
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(LedgerStyle.ink)
+                    .lineLimit(stacked ? nil : 1)
+                    .minimumScaleFactor(0.65)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentTransition(.opacity)
+                    .accessibilityIdentifier("analysis.highlight")
+            } else {
+                Text(unit == .day ? "按记账顺序，点图看金额" : "点图看金额，再点取消")
+                    .font(.footnote).foregroundStyle(LedgerStyle.secondary)
+            }
+            if !stacked { Spacer(minLength: 4) }
+            if current != nil {
+                Button {
+                    withAnimation(LedgerMotion.feedback.animation(reduceMotion: reduceMotion)) { selection = .cleared }
+                } label: {
+                    Label("取消选点", systemImage: "xmark.circle.fill")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(LedgerStyle.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .ledgerPress()
+                .accessibilityIdentifier("analysis.clearPoint")
+            }
+            let target = current.flatMap { $0.amount > 0 ? $0 : nil }
+            Button {
+                inspect(target)
+            } label: {
+                HStack(spacing: 4) {
+                    Text(target == nil ? "本期明细" : "查看明细").contentTransition(.opacity)
+                    Image(systemName: "chevron.right").font(.caption.bold())
+                }
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .ledgerPress()
+            .foregroundStyle(LedgerStyle.accent)
+            .accessibilityIdentifier(target == nil ? "analysis.allEntries" : "analysis.inspectPoint")
+        }
+    }
+}
+
 struct AnalysisChartMode: View {
     enum Mode: String { case line, bar, list }
     @Binding var mode: Mode
+    @Namespace private var highlight
 
     var body: some View {
         HStack(spacing: 2) {
@@ -179,6 +231,7 @@ struct AnalysisChartMode: View {
             chartButton(.bar, "柱状图", "chart.bar.fill")
             chartButton(.list, "趋势清单", "list.bullet")
         }
+        .ledgerMotion(.selection, value: mode)
     }
 
     private func chartButton(_ choice: Mode, _ title: String, _ symbol: String) -> some View {
@@ -192,8 +245,8 @@ struct AnalysisChartMode: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .ledgerSelection(selected)
+        .ledgerPress()
+        .ledgerSelection(selected, in: highlight)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("analysis." + choice.rawValue)
     }
@@ -217,9 +270,10 @@ struct AnalysisTrendList: View {
                 let row = HStack {
                     let layout = typeSize.ledgerRow(spacing: 8)
                     layout {
-                        Text(title)
+                        Text(title).ledgerReplacement(title)
                         if !typeSize.isAccessibilitySize { Spacer() }
                         Text(amount).monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
+                            .ledgerNumber(point.amount)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right").font(.caption)
@@ -230,7 +284,7 @@ struct AnalysisTrendList: View {
                 .contentShape(Rectangle())
                 if point.amount > 0 {
                     Button { inspect(point) } label: { row }
-                        .buttonStyle(.plain)
+                        .ledgerPress()
                         .accessibilityLabel(label)
                         .accessibilityHint("查看明细")
                         .accessibilityIdentifier(identifier)
@@ -260,20 +314,26 @@ struct CategoryDistribution: View {
                     .foregroundStyle(LedgerCategory.appearance(category.id).color)
             }
             .frame(width: 100, height: 100)
+            .ledgerMotion(value: categories.map(\.share))
+            .ledgerMotion(value: categories.map(\.id))
             .overlay {
                 if let leading = categories.first, tied.count == 1 {
-                    CategoryIcon(category: leading.id)
+                    CategoryIcon(category: leading.id).ledgerMotion(.feedback, value: leading.id)
                 }
             }
+            .ledgerMotion(.feedback, value: tied.count == 1)
             .accessibilityHidden(true)
             if let leading = categories.first {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(tied.count == 1 ? "占比最高" : "\(tied.count) 类并列最高")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Text(tied.count == 1 ? leading.id : "每类占比").font(.headline)
+                        .ledgerReplacement(tied.count)
+                    let title = tied.count == 1 ? leading.id : "每类占比"
+                    Text(title).font(.headline).ledgerReplacement(title)
                     Text(leading.shareText)
                         .font(.system(.title, design: .rounded, weight: .bold))
                         .foregroundStyle(LedgerStyle.accent)
+                        .ledgerNumber(leading.share)
                 }
                 .lineLimit(1)
                 .minimumScaleFactor(0.55)

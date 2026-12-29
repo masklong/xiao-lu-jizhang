@@ -45,7 +45,6 @@ extension View {
 
 private struct LedgerPrimaryStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -56,8 +55,8 @@ private struct LedgerPrimaryStyle: ButtonStyle {
             .background(enabled ? LedgerStyle.accent : LedgerStyle.sky,
                         in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.8 : 1)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .ledgerMotion(.feedback, value: enabled)
+            .ledgerPressed(configuration.isPressed)
     }
 }
 
@@ -74,6 +73,7 @@ struct LedgerEmptyState: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: symbol)
+                .ledgerSymbol(symbol)
                 .font(.system(size: 24, weight: .medium))
                 .foregroundStyle(LedgerStyle.accent)
                 .frame(width: 56, height: 56)
@@ -81,7 +81,9 @@ struct LedgerEmptyState: View {
                 .padding(.bottom, 6)
                 .accessibilityHidden(true)
             Text(title).font(.headline).foregroundStyle(LedgerStyle.ink).accessibilityAddTraits(.isHeader)
+                .ledgerReplacement(title)
             Text(message).font(.subheadline).lineSpacing(3).foregroundStyle(LedgerStyle.secondary)
+                .ledgerReplacement(message)
         }
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
@@ -94,18 +96,57 @@ struct SyncFailureNotice: View {
     @EnvironmentObject private var store: Store
 
     var body: some View {
-        if store.refreshFailed, let date = store.lastSync {
-            HStack {
-                Text("更新失败 · 上次同步 " + date.formatted(date: .abbreviated, time: .shortened))
-                    .font(.footnote).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Button("重试") { Task { await store.refresh() } }
-                    .font(.subheadline.bold()).frame(minWidth: 44, minHeight: 44)
-                    .disabled(store.busy)
-                    .accessibilityIdentifier("book.retry")
+        VStack(spacing: 0) {
+            if store.refreshFailed, let date = store.lastSync {
+                HStack {
+                    Text("更新失败 · 上次同步 " + date.formatted(date: .abbreviated, time: .shortened))
+                        .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("重试") { Task { await store.refresh() } }
+                        .font(.subheadline.bold()).frame(minWidth: 44, minHeight: 44)
+                        .disabled(store.busy)
+                        .accessibilityIdentifier("book.retry")
+                }
+                .padding(.horizontal, 18)
+                .background(LedgerStyle.paper)
             }
-            .padding(.horizontal, 18)
-            .background(LedgerStyle.paper)
+        }
+        .ledgerMotion(.feedback, value: store.refreshFailed)
+    }
+}
+
+// 消息与本次保存绑定。即使连续两笔文字相同，也各自播报、独立计时。
+struct LedgerReceipt: Identifiable {
+    let id = UUID()
+    let message: String
+}
+
+struct LedgerConfirmation: View {
+    @Binding var receipt: LedgerReceipt?
+    let identifier: String
+    var duration: Duration = .seconds(2)
+
+    var body: some View {
+        ZStack {
+            if let receipt {
+                Label(receipt.message, systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(LedgerStyle.onAccent)
+                    .padding(.horizontal, 18).padding(.vertical, 12)
+                    .background(LedgerStyle.accent, in: RoundedRectangle(cornerRadius: 20))
+                    .padding(.horizontal, 18).padding(.bottom, 10)
+                    .accessibilityIdentifier(identifier)
+                    .id(receipt.id)
+                    .transition(.ledgerReveal)
+            }
+        }
+        .allowsHitTesting(false)
+        .ledgerMotion(.reveal, value: receipt?.id)
+        .task(id: receipt?.id) {
+            guard let current = receipt else { return }
+            AccessibilityNotification.Announcement(current.message).post()
+            do { try await Task.sleep(for: duration) } catch { return }
+            if current.id == receipt?.id { receipt = nil }
         }
     }
 }
