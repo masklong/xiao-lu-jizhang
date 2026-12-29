@@ -1,0 +1,27 @@
+# 复用现有 HTTPS 网关，使用独立的服务名，避免与其他站点的 api 别名冲突。
+services:
+  xiaolu-ledger-api:
+    extends:
+      file: compose.yaml
+      service: api
+    build:
+      context: .
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.13-slim}
+    environment:
+      LEDGER_CREATE_KEY: ${LEDGER_CREATE_KEY:?Set LEDGER_CREATE_KEY}
+    networks: [gateway]
+    mem_limit: 256m
+    pids_limit: 64
+    cap_drop: [ALL]
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "3"
+networks:
+  gateway:
+    external: true
+    name: ${GATEWAY_NETWORK:?Set GATEWAY_NETWORK}
+volumes:
+  ledger:

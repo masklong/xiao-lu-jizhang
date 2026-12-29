@@ -3,7 +3,14 @@
 		request_body {
 			max_size 32KB
 		}
-		reverse_proxy api:8000
+		reverse_proxy {$LEDGER_UPSTREAM:api:8000}
+	}
+	handle / {
+		header Content-Type "text/html; charset=utf-8"
+		header Cache-Control "no-store"
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+		respond `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>小鹿记账</title><style>body{margin:0;display:grid;min-height:100svh;place-items:center;background:linear-gradient(135deg,#e4f7ff,#ebfff4);color:#103c3c;font:17px/1.6 system-ui}main{margin:24px;padding:32px;border-radius:28px;background:#ffffffd9;box-shadow:0 12px 50px #16585812}h1{margin:0;font-size:28px}p{margin:12px 0 0}code{overflow-wrap:anywhere;color:#006d6a}</style><main><h1>小鹿记账</h1><p>在 iPhone 上打开小鹿记账，使用以下家庭服务器地址。</p><p><code>https://{$DOMAIN}/</code></p></main></html>` 200
 	}
 	handle {
 		respond 404
