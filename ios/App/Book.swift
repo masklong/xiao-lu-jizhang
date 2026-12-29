@@ -4,6 +4,7 @@ struct Book: View {
     @EnvironmentObject private var store: Store
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var month = Date()
     @State private var draft: EntryDraft?
     @State private var removing: Entry?
@@ -12,7 +13,17 @@ struct Book: View {
     @State private var tab = LedgerTab.details
     @State private var searching = false
     @State private var query = ""
-    @FocusState private var searchFocused: Bool
+    @State private var allMonths = false
+    @State private var scope = EntryScope.all
+    @AppStorage(LedgerPreferences.amountPrivacyKey) private var hidden = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @AccessibilityFocusState private var bookFocused: Bool
+    @State private var searchFocused = false
+    @State private var composing = false
+    @State private var pendingRemoval: EntrySubmission?
+    @State private var returnedFromRemoval = false
+    @State private var receipt: UUID?
+    @State private var savedMessage = ""
 
     let session: Session
 
@@ -21,322 +32,476 @@ struct Book: View {
             if store.hasLoadedEntries {
                 tabContent
             } else if store.busy {
-                ProgressView("正在同步家庭账本")
+                if store.slowOperation {
+                    VStack(spacing: 12) {
+                        ProgressView("仍在读取家庭账本…")
+                        if store.initialRead != nil {
+                            Button("取消读取", action: store.cancelInitialRead)
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("book.cancelRead")
+                        }
+                    }
+                } else { Color.clear }
             } else {
-                ContentUnavailableView {
-                    Label("账本尚未同步", systemImage: "arrow.triangle.2.circlepath")
-                } actions: {
+                VStack(spacing: 18) {
+                    LedgerEmptyState(symbol: "arrow.triangle.2.circlepath",
+                                     title: store.initialCancelled ? "已取消读取" : "账本尚未同步",
+                                     message: store.initialCancelled ? "准备好后可以重新加载。" : "请检查网络和家庭服务器，再试一次。")
                     Button("重新加载") { Task { await store.refresh() } }
-                        .ledgerPrimaryButton()
+                        .ledgerPrimaryButton().accessibilityIdentifier("book.reload")
                 }
+                .padding(24)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ledgerBars {
-            titleBar
-        } dock: {
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                titleBar
+                notices
+            }
+            .background(LedgerStyle.paper)
+        }
+        .overlay(alignment: .bottom) { confirmation }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if store.hasLoadedEntries && !searchFocused {
-                LedgerNavigation(tab: $tab, add: startEntry)
+                LedgerNavigation(tab: $tab) { startEntry() }
             }
         }
         .foregroundStyle(LedgerStyle.ink)
         .ledgerScene()
         .toolbar(.hidden, for: .navigationBar)
-        .task { await store.refresh() }
-        .onChange(of: tab) { _, _ in closeSearch() }
-        .onChange(of: store.currentBook?.id) { _, _ in closeSearch() }
+        .task { if !store.initialCancelled { await store.refresh() } }
+        .onChange(of: tab) { _, new in
+            if new != .details { closeSearch() }
+        }
+        .onChange(of: query) { _, term in
+            if term.trimmed.isEmpty { allMonths = false }
+        }
+        .onChange(of: store.currentBook?.id) { _, _ in resetFilters() }
         .sheet(isPresented: $managingBooks) {
             BookManager(month: month).reportErrors(store)
         }
         .onChange(of: phase) { _, state in
-            // 回到前台重新确认成员权限。编辑器持有独立草稿，提交时仍使用打开时的修订号。
-            if state == .active && !family {
-                Task { await store.refresh() }
-            }
+            // 编辑器保留原草稿与修订号，回前台只更新外部数据。
+            if state == .active && !family && !store.initialCancelled { Task { await store.refresh() } }
         }
         .sheet(isPresented: $family, onDismiss: {
-            // 移除家庭成员会更新相关流水的署名与版本。
-            if store.session != nil { Task { await store.refresh() } }
+            if store.session != nil && !store.initialCancelled { Task { await store.refresh() } }
         }) { FamilyView(session: session) }
-        .sheet(item: $draft) { draft in
-            EntryEditor(draft: draft) { newMonth in
-                month = newMonth
+        .sheet(item: $draft, onDismiss: {
+            if returnedFromRemoval {
+                bookFocused = !searching
+                returnedFromRemoval = false
+            }
+        }) { draft in
+            EntryEditor(draft: draft, onRemoved: { returnedFromRemoval = true }) { date, item in
+                // 编辑后继续核对原搜索结果。新建或移到其他账本时直接展示落账位置。
+                if draft.entry == nil || draft.entry?.bookId != item.bookId {
+                    month = date
+                    resetFilters()
+                } else if !searching && scope == .all {
+                    month = date
+                }
                 tab = .details
-                closeSearch()
+                let amount = hidden ? "" : LedgerMoney.display(Decimal(item.amount))
+                let action = draft.entry == nil ? "已记" : "已更新"
+                savedMessage = action + (item.expense ? "支出 " : "收入 ") + amount
+                receipt = draft.id
             }
             .reportErrors(store)
+            .presentationCornerRadius(28)
         }
-        .confirmationDialog("删除后，全家都将看不到这笔记录", isPresented: Binding(
+        .confirmationDialog(removing?.deletionMessage(accounts: store.accounts, hidden: hidden) ?? "", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }
         ), titleVisibility: .visible, presenting: removing) { item in
             Button("确认删除", role: .destructive) {
-                Task { await store.run { try await store.change(item, method: "DELETE") } }
+                remove(item)
             }
+        }
+    }
+
+    @ViewBuilder private var notices: some View {
+        if let request = pendingRemoval {
+            notice("删除结果未确认", action: "核对这笔", id: "verifyRemoval") {
+                Task {
+                    await store.run {
+                        let result = try await request.check(in: store)
+                        resolveRemoval(result, request: request)
+                    }
+                }
+            }
+        } else if store.refreshFailed {
+            SyncFailureNotice()
+        } else if let message = store.bookNotice, draft == nil, !family, !managingBooks {
+            notice(message, action: "知道了", id: "notice") { store.bookNotice = nil }
+                .task(id: message) {
+                    AccessibilityNotification.Announcement(message).post()
+                    do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                    if store.bookNotice == message { store.bookNotice = nil }
+                }
+        } else if !searching && (store.needsCredentialSave || store.hasLoadedEntries && tab == .details && store.showRecoveryReminder) {
+            SessionNotice { family = true }
+                .padding(.bottom, 6)
+        }
+    }
+
+    private func notice(_ message: String, action: String, id: String, perform: @escaping () -> Void) -> some View {
+        HStack {
+            Text(message).font(.footnote).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button(action, action: perform)
+                .font(.subheadline.bold()).frame(minHeight: 44)
+                .disabled(store.busy).accessibilityIdentifier("book." + id)
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private func remove(_ item: Entry) {
+        Task {
+            await store.runSaving {
+                let request = EntrySubmission(item: item, deleting: true)
+                resolveRemoval(try await request.submit(in: store), request: request)
+            }
+        }
+    }
+
+    private func resolveRemoval(_ result: EntrySubmission.Outcome, request: EntrySubmission) {
+        pendingRemoval = nil
+        switch result {
+        case .confirmed: store.bookNotice = "这笔记录已移除"
+        case .conflict: edit(request.item)
+        case .unchanged, .missing, .retired: store.bookNotice = "这笔记录仍在账本中"
+        case .pending(let submission): pendingRemoval = submission
+        }
+    }
+
+    // 只在回读确认后出现，不阻挡下一笔输入。新的保存替换旧提示和计时。
+    private var confirmation: some View {
+        Group {
+            if receipt != nil, tab == .details {
+                Label(savedMessage, systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(LedgerStyle.onAccent)
+                    .padding(.horizontal, 18).padding(.vertical, 12)
+                    .background(LedgerStyle.accent, in: Capsule())
+                    .padding(.bottom, 10)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    .onAppear { AccessibilityNotification.Announcement(savedMessage).post() }
+            }
+        }
+        .allowsHitTesting(false)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: receipt)
+        .sensoryFeedback(.success, trigger: receipt) { _, new in new != nil }
+        .task(id: receipt) {
+            guard receipt != nil else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            receipt = nil
         }
     }
 
     @ViewBuilder private var tabContent: some View {
         switch tab {
-        case .details: ledger(LedgerSummary(entries: store.entries, month: month))
-        case .analysis: AnalysisView(month: $month)
+        case .details: ledger(store.monthlySummary(month))
+        case .analysis: AnalysisView(month: $month) { expense, date in
+            startEntry(expense: expense, date: date)
+        }
         case .budget: BudgetView(month: $month)
         case .assets: AssetView()
         }
     }
 
     private var titleBar: some View {
-        HStack(spacing: 8) {
-            Text(tab.title)
-                .font(.system(.title2, design: .rounded, weight: .bold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .layoutPriority(1)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            if store.busy { ProgressView().controlSize(.small) }
-            LedgerGlassGroup {
-                HStack(spacing: 9) {
-                    if let book = store.currentBook {
-                        Button {
-                            searchFocused = false
-                            managingBooks = true
-                        } label: {
-                            HStack(spacing: 7) {
-                                if !typeSize.isAccessibilitySize {
-                                    Image(systemName: book.icon).foregroundStyle(LedgerStyle.accent)
-                                }
-                                Text(book.name).lineLimit(1).minimumScaleFactor(0.62)
-                                Image(systemName: "chevron.down").font(.caption2.bold())
-                                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            }
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
-                            .contentShape(Capsule())
+        HStack(spacing: 6) {
+            if searching {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(LedgerStyle.secondary)
+                    EntrySearch(query: $query, focused: $searchFocused, composing: $composing)
+                        .frame(height: 44)
+                    if !query.isEmpty && !composing {
+                        Button { query = "" } label: {
+                            Label("清空搜索", systemImage: "xmark.circle.fill")
+                                .labelStyle(.iconOnly).frame(width: 44, height: 44)
                         }
-                        .buttonStyle(.plain)
-                        .ledgerGlass(in: Capsule())
-                        .accessibilityLabel("账本管理，" + book.name)
-                        .accessibilityIdentifier("book.manage")
+                        .accessibilityIdentifier("book.clear")
                     }
-                    Button {
-                        searchFocused = false
-                        family = true
-                    } label: {
-                        Label("家庭信息", systemImage: "person.2.fill")
-                            .labelStyle(.iconOnly)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .ledgerGlass(in: Circle())
-                    .accessibilityIdentifier("book.family")
                 }
-                .disabled(store.busy)
+                .padding(.leading, 14)
+                .frame(minHeight: 44).ledgerPanel(radius: 15)
+                Button("取消") { closeSearch() }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityIdentifier("book.search")
+            } else {
+                if tab != .details || store.currentBook == nil {
+                    Text(store.hasLoadedEntries ? tab.title : "小鹿记账")
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                }
+                if tab != .assets, let book = store.currentBook {
+                    Button { managingBooks = true } label: {
+                        HStack(spacing: 7) {
+                            if !typeSize.isAccessibilitySize {
+                                Image(systemName: book.icon)
+                                    .font(.system(size: tab == .details ? 16 : 14, weight: .semibold))
+                                    .foregroundStyle(LedgerStyle.accent)
+                            }
+                            Text(book.name).font(tab == .details ? .title2.bold() : .subheadline.weight(.semibold))
+                                .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.72)
+                            Image(systemName: "chevron.down").font(.caption2.bold())
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .contextMenu {
+                        Button("管理账本", systemImage: "books.vertical") { managingBooks = true }
+                    } preview: {
+                        Text(book.name).font(.title2.bold())
+                            .multilineTextAlignment(.center)
+                            .frame(width: 240).fixedSize(horizontal: false, vertical: true)
+                            .padding(22).background(LedgerStyle.surface)
+                    }
+                    .accessibilityFocused($bookFocused)
+                    .accessibilityLabel("账本管理，" + book.name)
+                    .accessibilityIdentifier("book.manage")
+                }
+                if tab == .details { Spacer(minLength: 0) }
+                if store.hasLoadedEntries && store.slowOperation { ProgressView().controlSize(.small) }
+                if tab == .details && !store.entries.isEmpty {
+                    Button {
+                        searching = true
+                        searchFocused = true
+                    } label: {
+                        Label("搜索明细", systemImage: "magnifyingglass")
+                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    }
+                    .accessibilityIdentifier("book.search")
+                }
+                Button { family = true } label: {
+                    Label("我的家庭", systemImage: "person.2.fill")
+                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        .background(LedgerStyle.sky, in: Circle())
+                }
+                .accessibilityIdentifier("book.family")
             }
         }
+        .buttonStyle(.plain)
+        .font(.body.weight(.medium))
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .disabled(store.busy && !searching)
         .padding(.horizontal, 18)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
+        .background(LedgerStyle.paper.ignoresSafeArea(edges: .top))
     }
 
     private func ledger(_ summary: LedgerSummary) -> some View {
-        List {
+        let accounts = Dictionary(uniqueKeysWithValues: store.accounts.map { ($0.id, $0.displayName) })
+        let monthly = summary.days(matching: query, scope: scope, accounts: accounts)
+        let expanded = allMonths && !query.trimmed.isEmpty
+        let match = EntryMatch(term: query, scope: scope, accounts: accounts)
+        let days = expanded ? match.days(in: store.entries) : monthly
+        let canExpand = !expanded && !composing && !match.term.isEmpty && monthly.isEmpty
+            && store.entries.contains(where: match.includes)
+        let filtered = !query.trimmed.isEmpty || scope != .all
+        let count = filtered ? days.reduce(0) { $0 + $1.entries.count } : summary.entryCount
+        let result = SearchResultAnnouncement(book: store.currentBook?.name ?? "", month: expanded ? "全部月份" : LedgerDate.monthTitle(month),
+                                              scope: scope, count: count, term: query, composing: composing)
+        return List {
             Section {
-                MonthlyCard(month: $month, summary: summary, compact: searchFocused)
-                    .listRowInsets(EdgeInsets())
+                if expanded {
+                    HStack {
+                        Text("本账本 · 全部月份").font(.headline)
+                        Spacer()
+                        Button("返回当月") { allMonths = false }
+                            .frame(minHeight: 44).accessibilityIdentifier("book.oneMonth")
+                    }
+                    .buttonStyle(.borderless)
+                } else {
+                    MonthlyCard(month: $month, summary: summary, compact: searching, saved: receipt)
+                }
+                if !searching, let plan = store.budgets.first(where: { $0.period == summary.monthKey && $0.category.isEmpty }) {
+                    budgetLink(plan, spent: summary.spent).padding(.top, 10)
+                }
+                if summary.entryCount > 0 || filtered {
+                    controls(result: result, filtered: filtered).padding(.top, 6)
+                }
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            if days.isEmpty {
+                emptyState(filtered: filtered, canExpand: canExpand)
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             }
-            if !searchFocused, let plan = store.budgets.first(where: { $0.period == LedgerDate.monthKey(month) && $0.category.isEmpty }) {
+            ForEach(days) { day in
                 Section {
-                    budgetLink(plan, spent: summary.spent)
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
+                    ForEach(day.entries) { entry in
+                        EntryRow(entry: entry, account: entry.accountId.flatMap { accounts[$0] }, hidden: hidden) {
+                            edit(entry)
+                        }
+                        .disabled(store.busy)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                            Button("再记一笔", systemImage: "plus.square.on.square") { repeatEntry(entry) }
+                                .tint(LedgerStyle.accent)
+                                .accessibilityIdentifier("book.repeat")
+                        }
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button("删除", role: .destructive) { removing = entry }
+                                .disabled(store.busy || pendingRemoval != nil)
+                        }
+                    }
+                    .listRowBackground(LedgerRowBackground())
+                    .listRowSeparator(.hidden)
+                } header: {
+                    dayHeader(day)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 2, bottom: 8, trailing: 2))
                 }
-            }
-            Section {
-                LedgerGlassGroup {
-                    controls(entryCount: summary.entries.count)
-                }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-            }
-            if summary.entries.isEmpty {
-                emptyMonth
-            } else {
-                details(summary.days(matching: query))
             }
         }
         .listStyle(.insetGrouped)
-        .listSectionSpacing(10)
-        .contentMargins(.top, 12, for: .scrollContent)
+        .listSectionSpacing(9)
+        .contentMargins(.horizontal, 18, for: .scrollContent)
+        .contentMargins(.top, 4, for: .scrollContent)
+        .contentMargins(.bottom, 16, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refresh() }
+        .task(id: result) {
+            guard voiceOver, searching || filtered, !result.composing else { return }
+            do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+            AccessibilityNotification.Announcement(result.text).post()
+        }
     }
 
     private func budgetLink(_ plan: LedgerBudget, spent: Decimal) -> some View {
         let remaining = Decimal(plan.amount) - spent
-        return Button {
-            tab = .budget
-        } label: {
-            HStack(spacing: 12) {
+        return Button { tab = .budget } label: {
+            HStack(spacing: 10) {
                 Image(systemName: "chart.pie.fill")
-                    .foregroundStyle(remaining < 0 ? Color.orange : LedgerStyle.accent)
+                    .foregroundStyle(remaining < 0 ? .orange : LedgerStyle.accent)
                 Text(remaining < 0 ? "超出月预算" : "月预算剩余")
-                Spacer(minLength: 0)
-                Text(LedgerMoney.display(abs(remaining)))
-                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                Image(systemName: "chevron.right").font(.caption)
+                Spacer()
+                Text(hidden ? "••••" : LedgerMoney.display(abs(remaining)))
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(LedgerStyle.secondary)
             }
             .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 16)
-            .frame(minHeight: 48)
-            .contentShape(Capsule())
+            .padding(.horizontal, 16).frame(minHeight: 50)
+            .ledgerPanel(radius: 16)
         }
         .buttonStyle(.plain)
-        .ledgerGlass(in: Capsule())
         .accessibilityIdentifier("book.budgetLink")
     }
 
-    private func controls(entryCount: Int) -> some View {
-        HStack(spacing: 10) {
-            if searching {
-                TextField("搜索分类、备注或记账人", text: $query)
-                    .focused($searchFocused)
-                    .submitLabel(.search)
-                    .padding(12)
-                    .ledgerGlass(in: Capsule(), interactive: false)
-                    .accessibilityIdentifier("book.query")
-            } else {
-                Text("收支明细").font(.headline)
-                Text("共 \(entryCount) 笔")
-                    .font(.subheadline)
-                    .foregroundStyle(LedgerStyle.ink.opacity(0.7))
-                Spacer()
-            }
-            Button {
-                if searching {
-                    closeSearch()
-                } else {
-                    searching = true
-                    searchFocused = true
+    private func controls(result: SearchResultAnnouncement, filtered: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(filtered ? "筛选结果" : "收支明细").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("\(result.count) 笔").font(.subheadline).foregroundStyle(LedgerStyle.secondary)
+                .accessibilityLabel(result.text)
+                .accessibilityIdentifier("book.count")
+            Spacer(minLength: 2)
+            Menu {
+                Picker("收支类型", selection: $scope) {
+                    ForEach(EntryScope.allCases, id: \.self) { Text($0.rawValue) }
                 }
             } label: {
-                Label(searching ? "关闭搜索" : "搜索明细", systemImage: searching ? "xmark" : "magnifyingglass")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                HStack(spacing: 6) {
+                    Text(scope.rawValue)
+                    Image(systemName: "line.3.horizontal.decrease")
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(scope == .all ? LedgerStyle.secondary : LedgerStyle.accent)
+                .frame(minWidth: 52, minHeight: 44)
             }
-            .buttonStyle(.plain)
-            .ledgerGlass(in: Circle())
-            .accessibilityIdentifier("book.search")
+            .accessibilityIdentifier("book.filter")
         }
+        .padding(.horizontal, 2)
+    }
+
+    private func dayHeader(_ day: LedgerDay) -> some View {
+        let title = Text(allMonths ? day.id : LedgerDate.dayTitle(day.id)).font(.subheadline.weight(.semibold))
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                title.fixedSize()
+                Spacer(minLength: 0)
+                HStack(spacing: 10) { dailyTotals(day) }.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                title
+                dailyTotals(day)
+            }
+            .lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .font(.caption.monospacedDigit())
+        .textCase(nil)
+        .foregroundStyle(LedgerStyle.secondary)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func dailyTotals(_ day: LedgerDay) -> some View {
+        if day.spent > 0 { Text(hidden ? "支 ••••" : "支 " + LedgerMoney.display(day.spent)) }
+        if day.income > 0 { Text(hidden ? "收 ••••" : "收 " + LedgerMoney.display(day.income)) }
+    }
+
+    private func emptyState(filtered: Bool, canExpand: Bool) -> some View {
+        VStack(spacing: 8) {
+            if filtered {
+                if canExpand {
+                    Button("查看本账本其他月份的结果") { allMonths = true }
+                        .frame(minHeight: 44).accessibilityIdentifier("book.allMonths")
+                } else {
+                    LedgerEmptyState(symbol: "magnifyingglass", title: "没有匹配的明细",
+                                     message: query.trimmed.isEmpty ? "这个月没有这类收支。" : "试试其他关键词，或清除筛选。")
+                }
+                Button("清除筛选") { resetFilters() }
+                    .frame(minHeight: 44).accessibilityIdentifier("book.reset")
+            } else if let key = store.entries.first?.date, let recent = LedgerDate.date(key) {
+                LedgerEmptyState(symbol: "calendar", title: "这个月还没有记录", message: "可以补记一笔，或看看最近有记录的月份。")
+                Button("查看" + LedgerDate.monthTitle(recent)) { month = recent }
+                    .frame(minHeight: 44).accessibilityIdentifier("book.latest")
+            } else {
+                LedgerEmptyState(symbol: "book.closed", title: "还没有收支记录", message: "从一笔日常开销开始。")
+                Button("记一笔") { startEntry() }
+                    .frame(minHeight: 44).disabled(store.busy).accessibilityIdentifier("book.firstEntry")
+            }
+        }
+        .buttonStyle(.borderless)
+        .font(.headline)
+        .foregroundStyle(LedgerStyle.accent)
+        .padding(.vertical, searching ? 0 : 18)
     }
 
     private func closeSearch() {
+        allMonths = false
         query = ""
         searching = false
+        composing = false
         searchFocused = false
     }
 
-    @ViewBuilder private func details(_ days: [LedgerDay]) -> some View {
-        if days.isEmpty {
-            // 紧凑提示放到搜索栏下方，保留键盘弹出时的可读空间。
-            VStack(alignment: .leading, spacing: 5) {
-                Text("没有匹配的明细").font(.headline)
-                Text("换个关键词，或查看其他月份").font(.subheadline).foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 6)
-            .listRowBackground(LedgerRowBackground())
-        }
-        ForEach(days) { day in
-            Section {
-                ForEach(day.entries) { entry in
-                    Button {
-                        searchFocused = false
-                        // 不用当前月份回填无法解析的日期，避免编辑备注时改错记账日。
-                        guard let day = LedgerDate.date(entry.date) else {
-                            store.error = "无法读取这笔记录的记账日，请刷新后重试"
-                            return
-                        }
-                        guard let bookID = entry.bookId else { return }
-                        draft = EntryDraft(entry: entry, date: day, bookId: bookID)
-                    } label: {
-                        EntryRow(entry: entry, account: store.accounts.first(where: { $0.id == entry.accountId })?.name)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(store.busy)
-                    .accessibilityIdentifier("entry.\(entry.id)")
-                    .swipeActions(allowsFullSwipe: false) {
-                        Button("删除", role: .destructive) { removing = entry }
-                            .disabled(store.busy)
-                    }
-                }
-                .listRowBackground(LedgerRowBackground())
-            } header: {
-                Text(LedgerDate.dayTitle(day.id))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(LedgerStyle.ink.opacity(0.72))
-                    .listRowInsets(EdgeInsets(top: 3, leading: 2, bottom: 8, trailing: 2))
-            }
-        }
+    private func resetFilters() {
+        closeSearch()
+        scope = .all
     }
 
-    private var emptyMonth: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "book.closed.fill")
-                .font(.system(size: 34))
-                .foregroundStyle(LedgerStyle.accent)
-                .frame(width: 76, height: 76)
-                .background(LedgerStyle.accent.opacity(0.08), in: Circle())
-            Text("这个月还没有记录").font(.headline)
-            Text("记下第一笔收支，和家人一起看")
-                .font(.subheadline)
-                .foregroundStyle(LedgerStyle.ink.opacity(0.72))
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 36)
-        .listRowBackground(Color.clear)
+    private func repeatEntry(_ entry: Entry) {
+        guard let book = store.currentBook, store.snapshot?.entriesByID[entry.id] == entry else { return }
+        searchFocused = false
+        draft = EntryDraft.repeating(entry, in: book, accounts: store.accounts)
     }
 
-    private func startEntry() {
+    private func startEntry(expense: Bool? = nil, date: Date? = nil) {
         guard let book = store.currentBook else { return }
         let today = Date()
-        let date = LedgerDate.monthKey(month) == LedgerDate.monthKey(today) ? today : month
-        draft = EntryDraft(entry: nil, date: date, bookId: book.id)
+        let defaultDate = LedgerDate.monthKey(month) == LedgerDate.monthKey(today) ? today : month
+        draft = EntryDraft(entry: nil, date: date ?? defaultDate, bookId: book.id, newExpense: expense ?? (tab != .details || scope != .income))
     }
-}
 
-private struct EntryRow: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
-    let entry: Entry
-    let account: String?
-
-    var body: some View {
-        HStack(spacing: 12) {
-            CategoryIcon(category: entry.category)
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
-            layout {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(entry.category).font(.body.weight(.semibold))
-                    Text([entry.author ?? "", account ?? "", entry.note].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.subheadline)
-                        .foregroundStyle(LedgerStyle.ink.opacity(0.72))
-                        .lineLimit(2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Text((entry.expense ? "−" : "+") + LedgerMoney.display(Decimal(entry.amount)))
-                    .font(.system(.headline, design: .rounded, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(entry.expense ? LedgerStyle.ink : LedgerStyle.accent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .layoutPriority(1)
-            }
+    private func edit(_ item: Entry) {
+        searchFocused = false
+        guard let day = LedgerDate.date(item.date), let bookID = item.bookId else {
+            store.error = "无法读取这笔记录的记账日或账本，请刷新后重试"
+            return
         }
-        .padding(.vertical, 5)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        draft = EntryDraft(entry: item, date: day, bookId: bookID)
     }
 }

@@ -5,6 +5,16 @@ struct FamilyLedger: App {
     @StateObject private var store = Store()
     @Environment(\.scenePhase) private var phase
 
+    @AppStorage("ledger.appearance") private var appearance = "light"
+
+    private var colorScheme: ColorScheme? {
+        switch appearance {
+        case "dark": return .dark
+        case "system": return nil
+        default: return .light
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             NavigationStack {
@@ -18,6 +28,7 @@ struct FamilyLedger: App {
             .environmentObject(store)
             .environment(\.locale, Locale(identifier: "zh_CN"))
             .tint(LedgerStyle.accent)
+            .preferredColorScheme(colorScheme)
             .privacySensitive()
             .overlay {
                 if phase == .background {

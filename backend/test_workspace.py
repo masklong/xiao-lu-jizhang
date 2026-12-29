@@ -6,7 +6,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import server
 from test_server import LedgerHTTPTestCase
@@ -26,8 +26,8 @@ class WorkspaceTest(LedgerHTTPTestCase):
         self.account = dict(id=uid(), name="现金", kind="cash", opening=3500, included=True, archived=False)
         self.budget = dict(id=uid(), bookId=self.primary["id"], period="2025-12", category="", amount=20000)
 
-    def read(self, token=None):
-        return self.call("GET", "workspace", token=token or self.token)
+    def read(self, token=None, base=None):
+        return self.call("GET", "workspace", token=token or self.token, base=base)
 
     def add(self, collection, data, expect=200, token=None):
         return self.call("POST", "workspace/" + collection, data, token or self.token, expect)
@@ -42,6 +42,92 @@ class WorkspaceTest(LedgerHTTPTestCase):
 
     def join(self):
         return self.call("POST", "join", {"name": "乙", "code": self.auth["code"]})["token"]
+
+    def test_sync_legacy_writes_and_same_day_order(self):
+        full = self.read(base="full")
+        version = full["version"]
+        self.assertEqual(str(UUID(version)), version)
+        self.assertEqual(full, dict(self.read(), version=version))
+        self.assertEqual(self.read(base=version), dict(base=version, version=version))
+        self.assertEqual(self.read(base="unsupported"), full)
+
+        # 旧版写入也必须可增量读取，标识沿用旧库大小写。
+        saved = self.call("POST", "entries", self.item, self.token)
+        first = self.read(base=version)
+        self.assertNotEqual(first["version"], version)
+        self.assertEqual(first, dict(base=version, version=first["version"], id=saved["id"],
+                                     entries=[dict(saved, bookId=self.primary["id"], accountId=None)]))
+        self.call("POST", "entries", self.item, self.token)
+        self.assertEqual(self.read(base=version), first)
+        later = dict(self.item, id=uid(), date="2026-03-01", bookId=self.primary["id"])
+        other = self.call("POST", "workspace/entries", later, self.token, base=first["version"])
+        self.assertNotIn("after", other)
+        self.assertEqual(self.read(base=version), dict(self.read(), version=other["version"]))
+
+        # 原流水移到另一日，排序依据仍是最初创建的行号。
+        moved = dict(self.item, bookId=self.primary["id"], date=later["date"])
+        path = "workspace/entries/" + moved["id"]
+        delta = self.call("PUT", path, moved, self.token, revision=1, base=other["version"])
+        self.assertEqual(delta["after"], later["id"])
+        self.assertEqual(delta["entries"], [dict(moved, revision=2, accountId=None, author="甲")])
+        self.assertEqual(self.read()["entries"], other["entries"] + delta["entries"])
+        self.call("DELETE", path, token=self.token, revision=1, base=delta["version"], expect=409)
+        self.assertEqual(self.read(base=other["version"]), delta)
+        removed = self.call("DELETE", path, token=self.token, revision=2, base=delta["version"])
+        self.assertEqual(removed, dict(base=delta["version"], version=removed["version"], entries=[], id=moved["id"]))
+
+    def test_sync_collections_and_movement(self):
+        version = self.read(base="full")["version"]
+        copy = dict(id=uid(), bookId=self.primary["id"], sourcePeriod="2025-12", period="2026-01")
+        for path, body in (("books", self.book), ("accounts", self.account), ("budgets", self.budget),
+                           ("budgets/copy", copy)):
+            delta = self.call("POST", "workspace/" + path, body, self.token, base=version)
+            key = path.split("/")[0]
+            self.assertEqual(delta, {"base": version, "version": delta["version"], key: self.read()[key]})
+            self.assertEqual(self.read(base=version), delta)
+            version = delta["version"]
+        replay = self.call("POST", "workspace/budgets/copy", copy, self.token, base=version)
+        self.assertEqual(replay, dict(base=version, version=version))
+
+        body = dict(id=uid(), kind="adjustment", accountId=self.account["id"], amount=-5,
+                    expectedBalance=3500, date="2026-01-02")
+        delta = self.call("POST", "workspace/movements", body, self.token, base=version)
+        self.assertEqual(delta, dict(base=version, version=delta["version"], id=body["id"],
+                                     movements=self.read()["movements"]))
+        self.assertNotIn("expectedBalance", delta["movements"][0])
+        self.remove("movements", delta["movements"][0])
+        self.assertEqual(self.read(base=delta["version"])["movements"], [])
+
+    def test_sync_family_isolation_and_revocation(self):
+        guest = self.join()
+        outside = self.call("POST", "create", {"name": "外人"})["token"]
+        initial = self.read(base="full")["version"]
+        self.add("entries", dict(self.item, bookId=self.primary["id"]), token=guest)
+        self.assertEqual(self.read(guest, initial), self.read(base=initial))
+        self.assertEqual(self.read(outside, initial), self.read(outside, "full"))
+        version = self.read(base=initial)["version"]
+        self.call("DELETE", "me", token=guest)
+        self.call("GET", "workspace", token=guest, base=version, expect=401)
+        fresh = self.read(base=version)
+        self.assertNotEqual(fresh["version"], version)
+        self.assertEqual(fresh, dict(self.read(), version=fresh["version"]))
+        self.assertEqual(fresh["entries"][0]["author"], "已退出成员")
+
+    def test_sync_atomic_version_and_stale_write(self):
+        initial = self.read(base="full")
+        base = initial["version"]
+        with closing(sqlite3.connect(self.app.path)) as db:
+            db.execute("""CREATE TRIGGER stop_version BEFORE UPDATE OF workspace_version ON families
+                          BEGIN SELECT RAISE(ABORT, 'test'); END""")
+            self.call("POST", "workspace/accounts", self.account, self.token, expect=503, base=base)
+            self.assertEqual(self.read(base="full"), initial)
+            db.execute("DROP TRIGGER stop_version")
+        # 他人抢先记过一笔，本次写入后必须带回双方结果。
+        self.add("books", self.book, token=self.join())
+        updated = self.call("POST", "workspace/accounts", self.account, self.token, base=base)
+        self.assertEqual(updated, dict(self.read(), version=updated["version"]))
+        self.assertEqual(updated["accounts"][0]["id"], self.account["id"])
+        self.assertEqual(updated["books"][-1]["id"], self.book["id"])
 
     def test_lifecycle_and_duplicate_names(self):
         expected = dict(id=self.primary["id"], name="家庭账本", icon="house.fill",
@@ -140,6 +226,37 @@ class WorkspaceTest(LedgerHTTPTestCase):
                                    accountId=account["id"], expectedBalance=1320), 422)
         self.edit("entries", dict(entry, revision=2, bookId=self.primary["id"], accountId=None))
         self.edit("entries", dict(entry, revision=3), 422)
+
+    def test_repayment_checks_destination_after_idempotency(self):
+        other = self.join()
+        self.add("accounts", self.account)
+        card = dict(self.account, id=uid(), name="信用", kind="credit", opening=-1000)
+        self.add("accounts", card)
+        payment = dict(id=uid(), kind="transfer", accountId=self.account["id"], toAccountId=card["id"],
+                       amount=1000, expectedBalance=-1000, date="2026-12-29")
+        saved = self.add("movements", payment)
+        self.assertEqual(self.add("movements", payment), saved)
+        self.assertNotIn("expectedBalance", saved["movements"][0])
+        self.add("movements", dict(payment, id=uid()), 409, token=other)
+        for bad in (True, None, 2**63):
+            self.add("movements", dict(payment, id=uid(), expectedBalance=bad), 400)
+        self.assertEqual(self.read()["movements"], saved["movements"])
+
+    def test_copy_requires_same_preview_and_does_not_consume_rejected_request(self):
+        source = self.add("budgets", self.budget)["budgets"][0]
+        copy = dict(id=uid(), bookId=self.primary["id"], sourcePeriod="2025-12", period="2026-01",
+                    expectedAmounts={"": source["amount"]})
+        old_version = self.read(base="full")["version"]
+        self.edit("budgets", dict(source, amount=30000))
+        self.add("budgets/copy", dict(copy, expectedAmounts={"": 30000}, expectedVersion=old_version), 409)
+        self.add("budgets/copy", copy, 409)
+        self.add("budgets/copy", dict(copy, expectedAmounts={"": True}), 400)
+        self.assertEqual(len(self.read()["budgets"]), 1)
+        copy["expectedAmounts"] = {"": 30000}
+        self.add("entries", dict(self.item, bookId=self.primary["id"]))
+        result = self.add("budgets/copy", copy)
+        self.assertEqual(self.add("budgets/copy", copy), result)
+        self.assertEqual([row["amount"] for row in result["budgets"]], [30000, 30000])
 
     def test_adjustment_uses_all_books_and_transfer_legs(self):
         self.add("books", self.book)
@@ -349,3 +466,34 @@ class WorkspaceTest(LedgerHTTPTestCase):
         self.call("POST", "entries", deleted, self.token, 409)
         ledger.initialize(path)
         self.assertEqual(self.read(), data)
+
+    def test_version_two_upgrade_and_restart(self):
+        ledger, path = server.ledger, self.app.path + ".v2"
+        family = self.auth["code"][:8]
+        with closing(ledger.connect(path, create=True)) as db, db:
+            db.executescript(ledger.BASE_SCHEMA)
+            db.execute("INSERT INTO families VALUES (?,?,?)", (family, b"salt", b"unused"))
+            db.execute("INSERT INTO members VALUES (?,?,?)", (ledger.digest(self.token), family, "甲"))
+            db.execute("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?)", (family, *self.item.values(), "甲"))
+            ledger.upgrade_members(db)
+            ledger.workspace_schema.upgrade(db)
+            db.execute("PRAGMA user_version=2")
+        with patch.object(ledger, "check_schema", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                ledger.initialize(path)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertNotIn("workspace_version", [r[1] for r in db.execute("PRAGMA table_info(families)")])
+        ledger.initialize(path)
+        self.app.path = path
+        data = self.read(base="full")
+        self.assertEqual(data["entries"][0]["id"], self.item["id"])
+        self.assertEqual(str(UUID(data["version"])), data["version"])
+        self.add("accounts", self.account)
+        change = self.read(base=data["version"])
+        ledger.initialize(path)
+        self.assertEqual(self.read(base=data["version"]), change)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            indexes = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            self.assertTrue({"entries_account", "entries_book", "movements_account", "movements_target"} <= indexes)

@@ -1,5 +1,14 @@
 import Foundation
 
+extension CategoryTotal {
+    // 四舍五入后也要区分「几乎全部」和「全部」，环图和排行共用一个精度。
+    var shareText: String {
+        if share > 0, share < 0.001 { return "<0.1%" }
+        if share > 0.999, share < 1 { return ">99.9%" }
+        return share.formatted(.percent.precision(.fractionLength(0...1)))
+    }
+}
+
 // 分析和预算共用自然日边界，按公历周一到周日分周，不按秒数推算跨月天数。
 struct ReportPeriod {
     enum Unit: String, CaseIterable {
@@ -14,6 +23,15 @@ struct ReportPeriod {
             }
         }
 
+        var currentTitle: String {
+            switch self {
+            case .day: return "今天"
+            case .week: return "本周"
+            case .month: return "本月"
+            case .year: return "今年"
+            }
+        }
+
         var component: Calendar.Component {
             switch self {
             case .day: return .day
@@ -24,7 +42,7 @@ struct ReportPeriod {
         }
     }
 
-    private static var calendar: Calendar {
+    static var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.firstWeekday = 2
         return calendar
@@ -36,6 +54,7 @@ struct ReportPeriod {
     let days: Int
     let firstKey: String
     let lastKey: String
+    let key: String
 
     init?(_ unit: Unit, containing date: Date) {
         let calendar = Self.calendar
@@ -50,13 +69,10 @@ struct ReportPeriod {
         days = count
         firstKey = LedgerDate.key(interval.start)
         lastKey = LedgerDate.key(last)
-    }
-
-    var key: String {
         switch unit {
-        case .year: return String(firstKey.prefix(4))
-        case .month: return String(firstKey.prefix(7))
-        case .day, .week: return firstKey
+        case .year: key = String(firstKey.prefix(4))
+        case .month: key = String(firstKey.prefix(7))
+        case .day, .week: key = firstKey
         }
     }
 
@@ -86,8 +102,28 @@ struct ReportPeriod {
         return calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: end).day ?? 0
     }
 
-    func filter(_ entries: [Entry], expense: Bool) -> [Entry] {
-        entries.filter { $0.expense == expense && $0.date >= firstKey && $0.date <= lastKey }
+    func contains(_ date: String) -> Bool {
+        firstKey <= date && date <= lastKey
+    }
+
+    // 首次打开只有收入的周期时直接展示收入，主动选择过方向后保持用户的比较口径。
+    func prefersExpenses(in entries: [Entry]) -> Bool {
+        var hasIncome = false
+        for entry in entries where contains(entry.date) {
+            if entry.expense { return true }
+            hasIncome = true
+        }
+        return !hasIncome
+    }
+
+    // 从空图补记时尊重选中的日期，只有今天属于当前周期时才优先今天。
+    func draftDate(selection: Date, today: Date = Date()) -> Date {
+        (start..<end).contains(today) ? today : selection
+    }
+
+    // 过滤保留快照的日期倒序和同日新增顺序，日趋势单独反向展示。
+    func filter(_ entries: [Entry], expense: Bool, category: String? = nil) -> [Entry] {
+        entries.filter { $0.expense == expense && contains($0.date) && (category == nil || $0.category == category) }
     }
 }
 
@@ -95,6 +131,18 @@ struct TrendPoint: Identifiable, Equatable {
     let id: Int
     let label: String
     let amount: Decimal
+
+    // 周图轴标签只有单字，替代清单和高亮说明需明确读成星期几。
+    func title(for unit: ReportPeriod.Unit) -> String {
+        switch unit {
+        case .day: return "第\(id + 1)笔"
+        case .week: return "周" + label
+        case .month, .year: return label
+        }
+    }
+
+    // 日图中同额流水也必须有不同身份，替换流水后旧选点随之清空。
+    var entryID: String?
 
     var yuan: Double { NSDecimalNumber(decimal: amount / 100).doubleValue }
 
@@ -109,9 +157,32 @@ struct TrendPoint: Identifiable, Equatable {
     }
 }
 
+// 自动标注唯一有记录的点。用户收起后保留整期视图，避免立即重新选中。
+enum TrendSelection: Equatable {
+    case automatic
+    case selected(TrendPoint)
+    case cleared
+
+    func highlighted(in points: [TrendPoint]) -> TrendPoint? {
+        switch self {
+        case .automatic: return TrendPoint.highlighted(in: points, at: nil)
+        case .cleared: return nil
+        case .selected(let point):
+            // 日图新增或移除流水后顺序可能改变，按流水身份跟随，其他周期按日期位置。
+            if let id = point.entryID { return points.first { $0.entryID == id } }
+            guard points.indices.contains(point.id) else { return nil }
+            return points[point.id]
+        }
+    }
+
+    mutating func select(at position: Double, in points: [TrendPoint], tapping: Bool) {
+        guard let point = TrendPoint.highlighted(in: points, at: position) else { return }
+        self = tapping && point == highlighted(in: points) ? .cleared : .selected(point)
+    }
+}
+
 struct AnalysisReport {
     let period: ReportPeriod
-    let expense: Bool
     let entries: [Entry]
     let total: Decimal
     let categories: [CategoryTotal]
@@ -120,7 +191,6 @@ struct AnalysisReport {
 
     init(entries: [Entry], period: ReportPeriod, expense: Bool) {
         self.period = period
-        self.expense = expense
         self.entries = period.filter(entries, expense: expense)
         let summary = CategoryTotal.summarize(self.entries)
         total = summary.total
@@ -131,7 +201,7 @@ struct AnalysisReport {
     var trend: [TrendPoint] {
         if period.unit == .day {
             return entries.reversed().enumerated().map { index, entry in
-                TrendPoint(id: index, label: "\(index + 1)笔", amount: Decimal(entry.amount))
+                TrendPoint(id: index, label: "\(index + 1)笔", amount: Decimal(entry.amount), entryID: entry.id)
             }
         }
         let yearly = period.unit == .year

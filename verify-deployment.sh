@@ -33,12 +33,14 @@ from uuid import uuid4
 ctx = ssl.create_default_context(cadata=os.environ["CA"])
 
 
-def request(path, data=None, token=""):
+def request(path, data=None, token="", version=None):
     conn = http.client.HTTPSConnection("localhost", context=ctx, timeout=5)
     conn.sock = ctx.wrap_socket(socket.create_connection(("proxy",443),timeout=5),server_hostname="localhost")
     try:
-        conn.request("POST" if data else "GET", "/api/"+path, json.dumps(data) if data else None,
-                     {"Content-Type":"application/json","Authorization":"Bearer "+token})
+        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
+        if version is not None:
+            headers["X-Workspace-Version"] = version
+        conn.request("POST" if data else "GET", "/api/"+path, json.dumps(data) if data else None, headers)
         with conn.getresponse() as res:
             assert res.status == 200, (path, res.status)
             return json.load(res)
@@ -47,8 +49,14 @@ def request(path, data=None, token=""):
 
 
 assert request("health")["status"] == "ok"
+assert request("setup") == {"requiresCreateKey": False}
 token = request("create", {"name":"测试成员"})["token"]
+initial = request("workspace", token=token, version="full")["version"]
 request("entries", {"id":"e224aa59-4e0a-41f2-b131-7ac703170f8b","amount":1234,"kind":"expense","category":"早餐","date":"2026-01-01","note":"恢复测试"}, token)
+change = request("workspace", token=token, version=initial)
+assert change["base"] == initial and change["entries"][0]["amount"] == 1234
+version = change["version"]
+assert request("workspace", token=token, version=version) == {"base": version, "version": version}
 
 # 恢复时同时验证主账本、额外账本、账户余额、预算复制凭据及其外键关系。
 book, account = str(uuid4()), str(uuid4())
@@ -70,6 +78,8 @@ with open(path, "xb") as f:
     shutil.copyfileobj(sys.stdin.buffer, f)
 db = sqlite3.connect(path)
 assert db.execute("pragma integrity_check").fetchall() == [("ok",)]
+assert db.execute("pragma user_version").fetchone() == (3,)
+assert db.execute("select changed_resource from families where workspace_version <> workspace_base").fetchall() == [("budgets",)]
 assert db.execute("select amount, note, author from entries").fetchall() == [(1234, "恢复测试", "测试成员")]
 assert not db.execute("pragma foreign_key_check").fetchall()
 assert db.execute("select isPrimary from books join entries on entries.bookId=books.id").fetchone() == (1,)

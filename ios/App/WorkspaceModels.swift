@@ -3,26 +3,39 @@ import Foundation
 // 本地草稿以修订号 0 表示尚未创建，服务端快照只接收正修订号。
 protocol WorkspaceResource: Codable, Identifiable, Equatable where ID == String {
     static var path: String { get }
+    static var collection: KeyPath<LedgerWorkspace, [Self]> { get }
+    var selectionAfterSave: String? { get }
     var revision: Int { get set }
     var snapshotValue: Self { get }
 }
 
 extension WorkspaceResource {
+    var selectionAfterSave: String? { nil }
     var snapshotValue: Self { self }
+}
+
+protocol DatedResource: WorkspaceResource {
+    var date: String { get }
 }
 
 struct LedgerBook: WorkspaceResource, Hashable {
     static let path = "books"
+    static let collection = \LedgerWorkspace.books
     var id: String = UUID().uuidString.lowercased()
     var name: String
     var icon: String
     var archived: Bool = false
     var primary: Bool = false
     var revision: Int = 0
+
+    var selectionAfterSave: String? { revision == 0 ? id : nil }
 }
 
 struct LedgerAccount: WorkspaceResource, Hashable {
+    var displayName: String { archived ? name + "（已归档）" : name }
+
     static let path = "accounts"
+    static let collection = \LedgerWorkspace.accounts
     static let kinds = ["cash", "bank", "wallet", "investment", "receivable", "credit", "loan", "other"]
     var id: String = UUID().uuidString.lowercased()
     var name: String
@@ -33,8 +46,9 @@ struct LedgerAccount: WorkspaceResource, Hashable {
     var revision: Int = 0
 }
 
-struct LedgerMovement: WorkspaceResource, Hashable {
+struct LedgerMovement: DatedResource, Hashable {
     static let path = "movements"
+    static let collection = \LedgerWorkspace.movements
     var id: String = UUID().uuidString.lowercased()
     var kind: String
     var accountId: String
@@ -43,7 +57,7 @@ struct LedgerMovement: WorkspaceResource, Hashable {
     var date: String
     var note: String
     var revision: Int = 0
-    // 仅用于校准时的并发核对，不写入服务器返回的历史记录。
+    // 调账时核对本账户，信用卡和贷款还款时核对转入账户。历史快照不返回此字段。
     var expectedBalance: Int? = nil
 
     var snapshotValue: Self {
@@ -55,6 +69,7 @@ struct LedgerMovement: WorkspaceResource, Hashable {
 
 struct LedgerBudget: WorkspaceResource, Hashable {
     static let path = "budgets"
+    static let collection = \LedgerWorkspace.budgets
     var id: String = UUID().uuidString.lowercased()
     var bookId: String
     var period: String
@@ -70,7 +85,7 @@ struct LedgerBudget: WorkspaceResource, Hashable {
     }
 }
 
-// 一次响应对应同一事务的家庭全量数据。账户跨账本，收支、分析和预算按所选账本过滤。
+// 完整快照和增量合并后共用同一模型。账户跨账本，收支、分析和预算按所选账本过滤。
 struct LedgerWorkspace: Codable, Equatable {
     let books: [LedgerBook]
     let accounts: [LedgerAccount]
@@ -87,10 +102,29 @@ struct LedgerWorkspace: Codable, Equatable {
             && values.allSatisfy { $0.revision > 0 && UUID(uuidString: $0.id) != nil }
     }
 
-    // 先核验引用与金额，再一次性替换界面数据，避免孤立记录让余额或预算少算。
-    func validate() throws {
+    // 流水和资产变动按记账日倒序，每个自然日只需校验一次。
+    private func validDays<T: DatedResource>(_ items: [T]) -> Bool {
+        var last: String?
+        for item in items where item.date != last {
+            if let last, item.date > last { return false }
+            guard LedgerDate.validDay(item.date) else { return false }
+            last = item.date
+        }
+        return true
+    }
+
+    // 父集合改变时只需重查所有引用，已核验的历史金额、日期和修订号继续有效。
+    func validateReferences() throws {
         let bookIDs = Set(books.map(\.id))
         let accountIDs = Set(accounts.map(\.id))
+        guard entries.allSatisfy({ $0.bookId.map(bookIDs.contains) == true && $0.accountId.map(accountIDs.contains) != false }),
+              budgets.allSatisfy({ bookIDs.contains($0.bookId) }),
+              movements.allSatisfy({ accountIDs.contains($0.accountId) && $0.toAccountId.map(accountIDs.contains) != false })
+        else { throw Failure.invalidResponse }
+    }
+
+    func validate() throws {
+        try validateReferences()
         guard validIDs(books), validIDs(accounts), validIDs(budgets), validIDs(movements),
               books.filter(\.primary).count == 1,
               books.allSatisfy({ book in
@@ -102,15 +136,14 @@ struct LedgerWorkspace: Codable, Equatable {
                       && (-Entry.maxAmount...Entry.maxAmount).contains($0.opening)
               }) else { throw Failure.invalidResponse }
 
-        guard Set(entries.map(\.id)).count == entries.count,
-              entries.allSatisfy({ item in
-                  item.validRecord && item.bookId.map(bookIDs.contains) == true
-                      && item.accountId.map(accountIDs.contains) != false
-              }) else { throw Failure.invalidResponse }
+        guard validIDs(entries), validDays(entries), validDays(movements),
+              entries.allSatisfy({ $0.validFields && $0.author?.validName == true }) else {
+            throw Failure.invalidResponse
+        }
 
         var keys = Set<[String]>()
         for budget in budgets {
-            guard bookIDs.contains(budget.bookId), budget.validPeriod,
+            guard budget.validPeriod,
                   budget.category.isEmpty || budget.category.validName,
                   (1...Entry.maxAmount).contains(budget.amount),
                   keys.insert([budget.bookId, budget.period, budget.category]).inserted else {
@@ -118,16 +151,16 @@ struct LedgerWorkspace: Codable, Equatable {
             }
         }
         for movement in movements {
-            guard accountIDs.contains(movement.accountId), movement.expectedBalance == nil,
+            guard movement.expectedBalance == nil,
                   movement.note.unicodeScalars.count <= Entry.maxNoteLength,
-                  LedgerDate.date(movement.date) != nil, movement.amount != 0,
+                  movement.amount != 0,
                   (-Entry.maxAmount...Entry.maxAmount).contains(movement.amount) else {
                 throw Failure.invalidResponse
             }
             switch movement.kind {
             case "transfer":
                 guard movement.amount > 0, let target = movement.toAccountId,
-                      target != movement.accountId, accountIDs.contains(target) else { throw Failure.invalidResponse }
+                      target != movement.accountId else { throw Failure.invalidResponse }
             case "adjustment":
                 guard movement.toAccountId == nil else { throw Failure.invalidResponse }
             default:

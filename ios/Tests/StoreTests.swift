@@ -53,6 +53,45 @@ final class StoreTests: XCTestCase {
         return (try JSONSerialization.data(withJSONObject: payload), http)
     }
 
+    func testSetupDoesNotSendCredentialsOrBlockLoginOnOlderServers() async throws {
+        var calls = 0
+        let store = Store(load: { nil }, save: { _ in XCTFail() }) { request in
+            calls += 1
+            XCTAssertEqual(request.url?.path, "/api/setup")
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNil(request.httpBody)
+            if calls == 1 { return try self.response(request, ["requiresCreateKey": true]) }
+            if calls == 2 { return try self.response(request, ["requiresCreateKey": "true"]) }
+            return try self.response(request, ["error": "旧服务"], status: 401)
+        }
+        let required = await store.requiresCreateKey(at: address)
+        let malformed = await store.requiresCreateKey(at: address)
+        let old = await store.requiresCreateKey(at: address)
+        XCTAssertEqual(required, true)
+        XCTAssertNil(malformed)
+        XCTAssertNil(old)
+        XCTAssertNil(store.error)
+        XCTAssertFalse(store.busy)
+        let signedIn = Store(load: owner, save: { _ in XCTFail() }) { _ in
+            XCTFail("登录后不再访问其他服务")
+            throw URLError(.badURL)
+        }
+        let ignored = await signedIn.requiresCreateKey(at: address)
+        XCTAssertNil(ignored)
+    }
+
+    func testStaleDeletionWarningPreservesFamilyAndSession() async throws {
+        let version = UUID()
+        let store = Store(load: owner, save: { _ in XCTFail() }) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Workspace-Version"), version.uuidString.lowercased())
+            return try self.response(request, ["error": "已变化"], status: 412)
+        }
+        await store.run { try await store.deleteAccount(confirmedVersion: version) }
+        XCTAssertNotNil(store.session)
+        XCTAssertTrue(store.error?.contains("未删除") == true)
+    }
+
     func testServerAddressAndLegacySession() async throws {
         for server in ["http://ledger.example.test", "https://guest@ledger.example.test", "https://",
                        address + "?debug=yes", address + "#link", "http://127.0.0.1.example.test:1234"] {
@@ -202,13 +241,13 @@ final class StoreTests: XCTestCase {
         }
         let item = Entry(id: "48f6eaa2-31c0-4f5a-8299-5734e433fbf4", amount: 1230, kind: "expense",
                          category: "餐饮", date: "2024-02-29", note: "早餐", author: nil, bookId: bookID)
-        try await store.change(item, method: "POST")
+        try await store.write(item)
         let original = try XCTUnwrap(store.entries.first)
-        try await store.change(original, method: "PUT")
-        await store.run { try await store.change(original, method: "PUT") }
+        try await store.write(original)
+        await store.run { try await store.write(original) }
         XCTAssertTrue(store.error?.contains("刷新") == true)
         XCTAssertEqual(store.entries.first?.revision, 2)
-        try await store.change(XCTUnwrap(store.entries.first), method: "DELETE")
+        try await store.write(XCTUnwrap(store.entries.first), deleting: true)
         XCTAssertTrue(store.entries.isEmpty)
         XCTAssertEqual(call, 4)
     }
@@ -413,5 +452,186 @@ final class StoreTests: XCTestCase {
         try await store.deleteAccount()
         XCTAssertNil(store.session)
         XCTAssertEqual(deletions, 1)
+    }
+}
+
+extension StoreTests {
+    func testInvalidServerDiagnosticsRemainLocal() async throws {
+        let store = Store(load: { nil }, save: { _ in XCTFail("不能保存无效地址") }) { _ in
+            XCTFail("格式错误不能发出网络请求")
+            throw URLError(.badURL)
+        }
+        for (server, reason) in [
+            ("ledger.example.test", "https://"), ("http://ledger.example.test", "https://"),
+            ("https://", "主机名"), ("https://a..example.test", "主机名"),
+            ("https://name:example@ledger.example.test", "用户名"),
+            ("https://name%40ledger.example.test", "主机名"), ("https://a%20b.test", "主机名"),
+            (address + ":", "端口"), (address + ":0", "端口"),
+            (address + ":65536", "端口"), (address + ":bad", "端口"),
+            (address + "?secret=example", "查询参数")
+        ] {
+            store.error = nil
+            await store.run { try await store.enter(server, "爸爸", nil) }
+            let message = try XCTUnwrap(store.error)
+            XCTAssertTrue(message.contains(reason))
+            XCTAssertFalse(message.contains("example"))
+        }
+        XCTAssertEqual(try Session.apiBase(address + ":443/family").path, "/family/api")
+        XCTAssertEqual(try Session.apiBase("https://[::1]:9443/api").port, 9443)
+    }
+
+    func testOnlyCreationOffersRecoveryReminder() async throws {
+        var saved: Session?
+        var reject = true
+        let store = Store(load: { nil }, save: { saved = $0 }) { request in
+            if reject { return try self.response(request, ["error": "需密钥"], status: 403) }
+            return try self.response(request, self.authentication(owner: request.url?.path != "/api/join"))
+        }
+        do {
+            try await store.enter(address, "爸爸", nil)
+            XCTFail("缺少密钥应拒绝创建")
+        } catch let failure as Failure {
+            XCTAssertEqual(failure.status, 403)
+            XCTAssertTrue(failure.message.contains("密钥"))
+        }
+        XCTAssertFalse(store.showRecoveryReminder)
+        XCTAssertNil(saved)
+        reject = false
+        try await store.enter(address, "爸爸", nil, createKey: "测试密钥")
+        XCTAssertTrue(store.showRecoveryReminder)
+        store.deferRecoveryReminder()
+        XCTAssertFalse(store.showRecoveryReminder)
+        let restored = Store(load: { saved }, save: { _ in XCTFail() })
+        XCTAssertFalse(restored.showRecoveryReminder)
+        store.leave()
+        try await store.enter(address, "妈妈", invite)
+        XCTAssertFalse(store.showRecoveryReminder)
+        XCTAssertNil(store.session?.invitationText)
+        store.leave()
+        try await store.recover(address, recovery)
+        XCTAssertFalse(store.showRecoveryReminder)
+    }
+
+    func testReshareUsesOnlyConfirmedInvitation() async throws {
+        let updated = "AABBCCDD" + String(repeating: "8", count: 12)
+        var calls = 0
+        let store = Store(load: owner, save: { _ in }) { request in
+            calls += 1
+            if calls == 1 { throw URLError(.timedOut) }
+            return try self.response(request, ["code": updated])
+        }
+        await store.run { try await store.rotateInvite() }
+        XCTAssertNil(store.session?.invitationText)
+        try await store.rotateInvite()
+        let invitation = try XCTUnwrap(store.session?.invitationText)
+        XCTAssertTrue(invitation.contains(updated))
+        for value in [token, invite, recovery] {
+            XCTAssertFalse(invitation.contains(value))
+        }
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testLocalRetryNeverReplaysCreationOrRotation() async throws {
+        var writable = false
+        var writes = 0
+        var requests = [String]()
+        var saved: Session?
+        let newCode = "AABBCCDD" + String(repeating: "4", count: 24)
+        let store = Store(load: { nil }, save: { next in
+            writes += 1
+            if !writable { throw Failure("设备锁定") }
+            saved = next
+        }) { request in
+            requests.append(try XCTUnwrap(request.url?.path))
+            if request.url?.path == "/api/create" {
+                return try self.response(request, self.authentication())
+            }
+            writable = false
+            return try self.response(request, ["recoveryCode": newCode])
+        }
+        await store.run { try await store.enter(address, "爸爸", nil) }
+        XCTAssertTrue(store.needsCredentialSave)
+        store.retryCredentialSave()
+        XCTAssertTrue(store.needsCredentialSave)
+        XCTAssertNil(saved)
+        writable = true
+        store.retryCredentialSave()
+        store.retryCredentialSave()
+        XCTAssertFalse(store.needsCredentialSave)
+        XCTAssertEqual(saved?.recoveryCode, recovery)
+        XCTAssertEqual(writes, 3)
+        let prior = try XCTUnwrap(saved)
+        await store.run { try await store.rotateRecovery() }
+        XCTAssertTrue(store.needsCredentialSave)
+        XCTAssertNil(saved?.recoveryCode)
+        writable = true
+        XCTAssertThrowsError(try store.saveCurrent(prior))
+        store.retryCredentialSave()
+        XCTAssertEqual(saved?.recoveryCode, newCode)
+        XCTAssertFalse(store.needsCredentialSave)
+        XCTAssertEqual(writes, 6)
+        XCTAssertEqual(requests, ["/api/create", "/api/recovery"])
+        store.leave()
+        store.retryCredentialSave()
+        XCTAssertNil(saved)
+        XCTAssertEqual(writes, 7)
+    }
+
+    func testKeychainRetryCannotRestoreRevokedSession() async throws {
+        var writes = 0
+        var requests = 0
+        let store = Store(load: { nil }, save: { next in
+            writes += 1
+            if next != nil { throw Failure("设备锁定") }
+        }) { request in
+            requests += 1
+            if requests == 1 { return try self.response(request, self.authentication()) }
+            return try self.response(request, ["error": "失效"], status: 401)
+        }
+        await store.run { try await store.enter(address, "爸爸", nil) }
+        XCTAssertTrue(store.needsCredentialSave)
+        await store.refresh()
+        XCTAssertFalse(store.needsCredentialSave)
+        XCTAssertFalse(store.showRecoveryReminder)
+        store.retryCredentialSave()
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(writes, 2)
+        XCTAssertNil(store.session)
+    }
+
+    func testOwnerDeletionWarningRequiresVerifiedCounts() async throws {
+        var guestPresent = true
+        var offline = false
+        var reads = [String]()
+        let store = Store(load: owner, save: { _ in XCTFail() }) { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            reads.append(try XCTUnwrap(request.url?.path))
+            if request.url?.path == "/api/family" {
+                var info = self.family()
+                if !guestPresent {
+                    let members = try XCTUnwrap(info["members"] as? [[String: Any]])
+                    info["members"] = [members[0]]
+                }
+                return try self.response(request, info)
+            }
+            if offline { throw URLError(.notConnectedToInternet) }
+            return try self.response(request, self.workspace([self.record()]))
+        }
+        await store.run { _ = try await store.familyDeletionWarning() }
+        XCTAssertTrue(store.error?.contains("其他成员") == true)
+        XCTAssertEqual(reads, ["/api/family"])
+        guestPresent = false
+        let warning = try await store.familyDeletionWarning()
+        XCTAssertTrue(warning.contains("1\u{00A0}个账本"))
+        XCTAssertTrue(warning.contains("0\u{00A0}个账户"))
+        XCTAssertTrue(warning.contains("1\u{00A0}笔流水"))
+        offline = true
+        do {
+            _ = try await store.familyDeletionWarning()
+            XCTFail("刷新失败不能使用上次结果确认删除")
+        } catch let failure as Failure {
+            XCTAssertTrue(failure.message.contains("读取"))
+        }
+        XCTAssertEqual(reads, ["/api/family", "/api/family", "/api/workspace", "/api/family", "/api/workspace"])
     }
 }

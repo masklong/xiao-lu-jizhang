@@ -7,6 +7,74 @@ final class AnalysisTests: XCTestCase {
               category: category, date: day, note: "", author: "甲", revision: 1)
     }
 
+    func testNewEntryUsesSelectedPeriodAndDailyPointsKeepIdentity() throws {
+        let selection = try XCTUnwrap(LedgerDate.date("2024-12-18"))
+        let today = try XCTUnwrap(LedgerDate.date("2024-12-29"))
+        let day = try XCTUnwrap(ReportPeriod(.day, containing: selection))
+        let week = try XCTUnwrap(ReportPeriod(.week, containing: selection))
+        let month = try XCTUnwrap(ReportPeriod(.month, containing: selection))
+        XCTAssertEqual(day.draftDate(selection: selection, today: today), selection)
+        XCTAssertEqual(week.draftDate(selection: selection, today: today), selection)
+        XCTAssertEqual(month.draftDate(selection: selection, today: today), today)
+        let first = AnalysisReport(entries: [entry("2024-12-18", "餐饮", 300)], period: day, expense: true)
+        let second = AnalysisReport(entries: [entry("2024-12-18", "餐饮", 300)], period: day, expense: true)
+        XCTAssertNotEqual(first.trend, second.trend)
+        XCTAssertNil(ReportDetail.forTrend(first.trend.first, in: second, expense: true))
+    }
+
+    func testOpeningDirectionUsesOnlyCurrentPeriodAndPrefersExpensesWhenMixed() throws {
+        let date = try XCTUnwrap(LedgerDate.date("2024-02-29"))
+        let month = try XCTUnwrap(ReportPeriod(.month, containing: date))
+        let salary = entry("2024-02-01", "工资", 800, income: true)
+        let dinner = entry("2024-02-29", "餐饮", 600)
+        let march = entry("2024-03-01", "餐饮", 100)
+        XCTAssertTrue(month.prefersExpenses(in: []))
+        XCTAssertTrue(month.prefersExpenses(in: [march]))
+        XCTAssertFalse(month.prefersExpenses(in: [march, salary]))
+        XCTAssertTrue(month.prefersExpenses(in: [salary, dinner]))
+    }
+
+    func testTrendTapClearsAutomaticAndManualSelectionButDraggingDoesNot() throws {
+        let date = try XCTUnwrap(LedgerDate.date("2024-02-29"))
+        let week = try XCTUnwrap(ReportPeriod(.week, containing: date))
+        let report = AnalysisReport(entries: [entry("2024-02-29", "交通", 5)], period: week, expense: true)
+        let points = report.trend
+        var selection = TrendSelection.automatic
+        XCTAssertEqual(selection.highlighted(in: points)?.id, 3)
+        selection.select(at: 3, in: points, tapping: true)
+        XCTAssertNil(selection.highlighted(in: points))
+        selection.select(at: 2, in: points, tapping: true)
+        XCTAssertEqual(selection.highlighted(in: points)?.amount, 0)
+        XCTAssertNil(ReportDetail.forTrend(points[2], in: report, expense: true))
+        selection.select(at: 2.1, in: points, tapping: false)
+        XCTAssertEqual(selection.highlighted(in: points)?.id, 2)
+        selection.select(at: 2, in: points, tapping: true)
+        XCTAssertNil(selection.highlighted(in: points))
+        selection.select(at: .nan, in: points, tapping: true)
+        XCTAssertNil(selection.highlighted(in: points))
+    }
+
+    func testDaySelectionSurvivesIndexChangesAndRejectsRemovedEntryOrDifferentBook() throws {
+        let date = try XCTUnwrap(LedgerDate.date("2024-02-29"))
+        let day = try XCTUnwrap(ReportPeriod(.day, containing: date))
+        var first = entry("2024-02-29", "交通", 5)
+        first.bookId = UUID().uuidString
+        var second = entry("2024-02-29", "交通", 5)
+        second.bookId = first.bookId
+        let report = AnalysisReport(entries: [second, first], period: day, expense: true)
+        var selection = TrendSelection.automatic
+        selection.select(at: 1, in: report.trend, tapping: true)
+        let updated = AnalysisReport(entries: [second], period: day, expense: true)
+        XCTAssertEqual(selection.highlighted(in: updated.trend)?.title(for: .day), "第1笔")
+        XCTAssertNil(selection.highlighted(in: AnalysisReport(entries: [first], period: day, expense: true).trend))
+        let detail = try XCTUnwrap(ReportDetail.forTrend(report.trend[1], in: report, expense: true))
+        XCTAssertEqual(detail.records(in: [second, first]), [second])
+        second.bookId = UUID().uuidString
+        XCTAssertTrue(detail.records(in: [second, first]).isEmpty)
+        let all = try XCTUnwrap(ReportDetail.forTrend(nil, in: report, expense: true))
+        XCTAssertEqual(all.records(in: [second, first]), [first])
+    }
+
     func testCrossYearWeekStartsOnMonday() throws {
         let date = try XCTUnwrap(LedgerDate.date("2025-01-01"))
         let week = try XCTUnwrap(ReportPeriod(.week, containing: date))
@@ -22,6 +90,22 @@ final class AnalysisTests: XCTestCase {
         XCTAssertEqual(report.average, 100)
         XCTAssertEqual(report.trend.map(\.amount), [100, 0, 0, 0, 0, 0, 600])
         XCTAssertEqual(LedgerDate.key(try XCTUnwrap(week.shifted(1))), "2025-01-06")
+    }
+
+    func testWeeklyListRetainsZeroDaysAndClearsRemovedDetail() throws {
+        let date = try XCTUnwrap(LedgerDate.date("2024-02-28"))
+        let week = try XCTUnwrap(ReportPeriod(.week, containing: date))
+        let food = entry("2024-02-28", "餐饮", 600)
+        let pay = entry("2024-02-27", "工资", 12300, income: true)
+        let report = AnalysisReport(entries: [food, pay], period: week, expense: true)
+        let points = report.trend
+        XCTAssertEqual(points.map { $0.title(for: .week) }, ["周一", "周二", "周三", "周四", "周五", "周六", "周日"])
+        XCTAssertEqual(points.map(\.amount), [0, 0, 600, 0, 0, 0, 0])
+        let detail = try XCTUnwrap(ReportDetail.forTrend(points[2], in: report, expense: true))
+        XCTAssertEqual(detail.records(in: [food, pay]), [food])
+        XCTAssertTrue(detail.records(in: [pay]).isEmpty)
+        let income = AnalysisReport(entries: [food, pay], period: week, expense: false)
+        XCTAssertEqual(income.trend[1].amount, 12300)
     }
 
     func testLeapYearMonthlyAndAnnualBreakdown() throws {
@@ -59,6 +143,40 @@ final class AnalysisTests: XCTestCase {
         XCTAssertEqual(empty.average, 0)
     }
 
+    func testDetailFilterPreservesSameDayOrderAndCategory() throws {
+        let date = try XCTUnwrap(LedgerDate.date("2024-02-29"))
+        let month = try XCTUnwrap(ReportPeriod(.month, containing: date))
+        let entries = [
+            entry("2024-03-01", "交通", 1), entry("2024-02-29", "交通", 4),
+            entry("2024-02-29", "餐饮", 2), entry("2024-02-29", "交通", 3),
+            entry("2024-02-28", "交通", 5, income: true), entry("2024-02-01", "交通", 6)
+        ]
+        XCTAssertEqual(month.filter(entries, expense: true, category: "交通").map(\.amount), [4, 3, 6])
+        XCTAssertEqual(month.filter(entries, expense: true).map(\.amount), [4, 2, 3, 6])
+    }
+
+    func testTrendOpensMatchingRecordsAcrossPeriods() throws {
+        let date = try XCTUnwrap(LedgerDate.date("2024-02-29"))
+        let entries = [
+            entry("2024-03-01", "交通", 5), entry("2024-02-29", "交通", 4), entry("2024-02-29", "餐饮", 3),
+            entry("2024-02-29", "工资", 500, income: true), entry("2024-02-01", "交通", 2)
+        ]
+
+        func amounts(_ unit: ReportPeriod.Unit, _ index: Int, expense: Bool = true) throws -> [Int] {
+            let period = try XCTUnwrap(ReportPeriod(unit, containing: date))
+            let report = AnalysisReport(entries: entries, period: period, expense: expense)
+            let detail = try XCTUnwrap(ReportDetail.forTrend(report.trend[index], in: report, expense: expense))
+            return detail.records(in: entries).map(\.amount)
+        }
+
+        XCTAssertEqual(try amounts(.year, 1), [4, 3, 2])
+        XCTAssertEqual(try amounts(.month, 28), [4, 3])
+        XCTAssertEqual(try amounts(.week, 3), [4, 3])
+        XCTAssertEqual(try amounts(.day, 0), [3])
+        XCTAssertEqual(try amounts(.day, 1), [4])
+        XCTAssertEqual(try amounts(.day, 0, expense: false), [500])
+    }
+
     func testSingleCentAndSelectionAcrossDifferentPeriods() throws {
         let date = try XCTUnwrap(LedgerDate.date("2024-02-29"))
         let day = try XCTUnwrap(ReportPeriod(.day, containing: date))
@@ -89,5 +207,11 @@ final class AnalysisTests: XCTestCase {
         XCTAssertEqual(ledger.categories(expense: true).map(\.id), ["交通", "餐饮"])
         XCTAssertEqual(report.categories.map(\.share), [0.5, 0.5])
         XCTAssertNil(TrendPoint.highlighted(in: report.trend, at: nil))
+    }
+
+    func testCategorySharesKeepVerySmallSpendingVisible() {
+        let entries = [entry("2024-06-02", "交通", 1), entry("2024-06-01", "餐饮", 9999)]
+        let summary = CategoryTotal.summarize(entries)
+        XCTAssertEqual(summary.categories.map(\.shareText), [">99.9%", "<0.1%"])
     }
 }

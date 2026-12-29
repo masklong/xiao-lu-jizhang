@@ -1,13 +1,62 @@
 import SwiftUI
 
+// 仅首次建家或本机凭据保存失败时出现，不展示明文，也不阻塞第一笔记账。
+struct SessionNotice: View {
+    @EnvironmentObject private var store: Store
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let openFamily: () -> Void
+
+    var body: some View {
+        if store.needsCredentialSave || store.showRecoveryReminder {
+            let layout = typeSize.ledgerRow(spacing: 8)
+            layout {
+                if store.needsCredentialSave {
+                    Text("本机登录信息未保存")
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    Button(action: store.retryCredentialSave) {
+                        Text("重试保存").frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("session.retrySave")
+                } else {
+                    Button(action: openFamily) {
+                        Label("记得保存管理恢复码", systemImage: "lock.shield")
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityHint("打开我的家庭，点查看管理恢复码后可单独保存")
+                    .accessibilityIdentifier("session.recovery")
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    Button(action: store.deferRecoveryReminder) {
+                        Text("稍后").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .foregroundStyle(LedgerStyle.secondary)
+                    .accessibilityIdentifier("session.later")
+                }
+            }
+            .buttonStyle(.borderless)
+            .font(.subheadline.weight(.medium))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .ledgerPanel(radius: 16)
+            .padding(.horizontal, 18)
+            .disabled(store.busy)
+        }
+    }
+}
+
 struct FamilyView: View {
+    private enum VisibleCode { case invite, recovery }
+
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var pending: FamilyAction?
     @State private var verified = false
-    @State private var showRecovery = false
-    @State private var showInvite = false
+    @AppStorage("ledger.appearance") private var appearance = "light"
+    @AppStorage(LedgerPreferences.amountPrivacyKey) private var amountsHidden = false
+    @State private var visibleCode: VisibleCode?
+    @State private var inviteUpdated = false
+    @State private var recoveryUpdated = false
     @State private var privacy = false
     let session: Session
 
@@ -17,20 +66,23 @@ struct FamilyView: View {
         NavigationStack {
             List {
                 members.listRowBackground(LedgerRowBackground())
-                if verified, store.family?.owner == true {
+                if verified, store.family?.owner == true, store.session?.owner == true {
                     invitation.listRowBackground(LedgerRowBackground())
                     recovery.listRowBackground(LedgerRowBackground())
                 }
-                account.listRowBackground(LedgerRowBackground())
+                preferences.listRowBackground(LedgerRowBackground())
+                if verified, let info = store.family {
+                    deletion(info).listRowBackground(LedgerRowBackground())
+                }
             }
             .disabled(store.busy)
-            .listSectionSpacing(18)
+            .listSectionSpacing(16)
             .scrollContentBackground(.hidden)
             .ledgerScene()
             .navigationTitle("我的家庭")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if store.busy {
+                if store.slowOperation {
                     ToolbarItem(placement: .topBarLeading) { ProgressView() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -45,8 +97,8 @@ struct FamilyView: View {
             .onChange(of: phase) { _, phase in
                 if phase != .active {
                     verified = false
-                    showRecovery = false
-                    showInvite = false
+                    visibleCode = nil
+                    pending = nil
                 } else {
                     Task { await load() }
                 }
@@ -78,7 +130,7 @@ struct FamilyView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(member.name).font(.headline).foregroundStyle(LedgerStyle.ink)
                             if (names[member.name]?.count ?? 0) > 1 {
-                                Text("成员尾号 \(member.id.suffix(6))")
+                                Text("尾号 \(member.id.suffix(6))")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -87,8 +139,14 @@ struct FamilyView: View {
                         if member.owner {
                             Text("创建者").font(.footnote.weight(.medium)).foregroundStyle(LedgerStyle.accent)
                         } else if info.owner {
-                            Button("移除", role: .destructive) { pending = .remove(member) }
-                                .buttonStyle(.borderless)
+                            Button(role: .destructive) {
+                                visibleCode = nil
+                                pending = .remove(member, duplicate: (names[member.name]?.count ?? 0) > 1)
+                            } label: {
+                                Text("移除").font(.subheadline).frame(minWidth: 44, minHeight: 44)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityHint("移除" + member.name + "并更新邀请码")
                         }
                     }
                     .padding(.vertical, 3)
@@ -96,51 +154,102 @@ struct FamilyView: View {
             } else if store.busy {
                 ProgressView("正在读取成员")
             } else {
-                Button("重新读取成员") { Task { await load() } }
+                Button("重新读取成员", systemImage: "arrow.clockwise") { Task { await load() } }
             }
         }
+        .listRowSeparator(.hidden)
     }
 
+    // 显示和分享使用不同入口，避免为邀请家人而先在屏幕上露出明文。
     private var invitation: some View {
         Section {
             if current.invitePending == true {
-                Label("上次操作结果未确认，请先更新邀请码。", systemImage: "exclamationmark.triangle")
-                    .font(.footnote)
+                Label("还无法确认上次更新结果，请重新生成邀请码。", systemImage: "exclamationmark.triangle")
+                    .font(.subheadline)
+                rotateInvite
             } else {
-                Button { showInvite.toggle() } label: {
-                    Label(showInvite ? "隐藏邀请码" : "查看邀请码", systemImage: showInvite ? "eye.slash" : "eye")
+                if let invitation = current.invitationText {
+                    ShareLink(item: invitation) {
+                        Label(inviteUpdated ? "重新邀请家人" : "邀请家人", systemImage: "person.badge.plus")
+                            .font(.headline)
+                    }
+                    .accessibilityIdentifier(inviteUpdated ? "family.reinvite" : "family.share")
                 }
-                .accessibilityIdentifier("family.invite")
-                if showInvite { secret(current.code) }
-                ShareLink(item: "一起用小鹿记账\n家庭服务器 \(current.base.deletingLastPathComponent().absoluteString)\n邀请码 \(current.code)") {
-                    Label("邀请家人", systemImage: "person.badge.plus")
+                let actions = typeSize.ledgerRow()
+                actions {
+                    Button {
+                        visibleCode = visibleCode == .invite ? nil : .invite
+                    } label: {
+                        Text(visibleCode == .invite ? "隐藏邀请码" : "查看邀请码").frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("family.invite")
+                    if !typeSize.isAccessibilitySize { Spacer() }
+                    rotateInvite
                 }
+                .buttonStyle(.borderless)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(LedgerStyle.secondary)
+                if visibleCode == .invite { secret(current.code) }
             }
-            Button("更新邀请码", systemImage: "arrow.triangle.2.circlepath") { pending = .invite }
-                .accessibilityIdentifier("family.rotateInvite")
-        } header: {
-            Text("邀请家人")
         } footer: {
-            Text("仅分享给家人。持码人可以加入家庭并修改账目。")
+            Text(inviteUpdated && current.invitePending != true
+                 ? "邀请码已更新，旧码已失效。请只分享给家人。"
+                 : "持码人可以加入家庭并修改账目，请只分享给家人。")
         }
+        .listRowSeparator(.hidden)
+    }
+
+    private var rotateInvite: some View {
+        Button {
+            visibleCode = nil
+            pending = .invite
+        } label: {
+            Text("更新邀请码").frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("family.rotateInvite")
     }
 
     private var recovery: some View {
         Section {
             if let code = current.recoveryCode {
-                Button { showRecovery.toggle() } label: {
-                    Label(showRecovery ? "隐藏恢复码" : "查看管理恢复码", systemImage: showRecovery ? "eye.slash" : "lock.shield")
+                HStack {
+                    Button {
+                        visibleCode = visibleCode == .recovery ? nil : .recovery
+                    } label: {
+                        Label(visibleCode == .recovery ? "隐藏恢复码" : "查看管理恢复码", systemImage: "lock.shield")
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("family.recovery")
+                    Spacer()
+                    // 更新恢复码时无需先展示旧码。
+                    Menu {
+                        Button("更新恢复码", systemImage: "arrow.triangle.2.circlepath") {
+                            visibleCode = nil
+                            pending = .recovery
+                        }
+                            .accessibilityIdentifier("family.rotateRecovery")
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Circle())
+                    }
+                    .accessibilityLabel("管理恢复码")
                 }
-                if showRecovery { secret(code) }
+                .buttonStyle(.borderless)
+                if visibleCode == .recovery { secret(code) }
+            } else {
+                Button("生成恢复码", systemImage: "key") {
+                    visibleCode = nil
+                    pending = .recovery
+                }
+                    .accessibilityIdentifier("family.rotateRecovery")
             }
-            Button { pending = .recovery } label: {
-                Label(current.recoveryCode == nil ? "生成恢复码" : "更新恢复码", systemImage: "key")
-            }
-        } header: {
-            Text("管理权限")
         } footer: {
-            Text("换机或退出前，请单独保存恢复码。旧设备丢失时，恢复后请立即更新恢复码。")
+            if recoveryUpdated {
+                Text("恢复码已更新。请查看新码，单独保存，别发给家人。")
+            } else {
+                Text("仅限创建者换机使用，请单独保管。旧设备丢失后请及时更新。")
+            }
         }
+        .listRowSeparator(.hidden)
     }
 
     private func secret(_ value: String) -> some View {
@@ -152,55 +261,110 @@ struct FamilyView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var account: some View {
-        Section {
-            Button("隐私与数据说明", systemImage: "hand.raised") { privacy = true }
+    private var preferences: some View {
+        Section("这台设备") {
+            if store.needsCredentialSave {
+                Button("重试保存本机登录信息", systemImage: "arrow.clockwise", action: store.retryCredentialSave)
+                    .accessibilityIdentifier("family.retrySave")
+            }
+            Picker(selection: $appearance) {
+                Text("浅色").tag("light")
+                Text("深色").tag("dark")
+                Text("跟随系统").tag("system")
+            } label: {
+                Label("外观", systemImage: "circle.lefthalf.filled")
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("family.appearance")
+            Toggle(isOn: $amountsHidden) {
+                Label("隐藏明细金额", systemImage: "eye.slash")
+            }
+            .accessibilityIdentifier("family.hideAmounts")
+            if amountsHidden {
+                Text("隐藏首页、账本切换卡及流水明细中的金额。编辑器、图表和预算概览仍显示金额。资产页可单独隐藏。")
+                    .font(.footnote).lineSpacing(3).foregroundStyle(LedgerStyle.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button("隐私与数据说明", systemImage: "hand.raised") {
+                visibleCode = nil
+                privacy = true
+            }
             if current.owner != false && current.recoveryCode == nil {
-                Text("请先联网确认身份。创建者需要生成并保存管理恢复码后再退出。")
+                Text("创建者需联网生成并保存恢复码，再退出这台设备。")
                     .font(.footnote)
             } else {
-                Button("退出此设备", systemImage: "rectangle.portrait.and.arrow.right") { pending = .leave(current.owner == true) }
-                    .accessibilityIdentifier("family.leave")
-            }
-            if verified, let info = store.family {
-                Button(role: .destructive) {
-                    pending = .delete(info.owner)
-                } label: {
-                    Label(info.owner ? "注销并删除家庭账本" : "注销我的成员身份", systemImage: "trash")
+                Button("退出此设备", systemImage: "rectangle.portrait.and.arrow.right") {
+                    visibleCode = nil
+                    pending = .leave(current.owner == true)
                 }
-                .disabled(info.owner && info.members.count > 1)
-                .accessibilityIdentifier("family.delete")
+                .accessibilityIdentifier("family.leave")
             }
+        }
+        .listRowSeparator(.hidden)
+    }
+
+    private func deletion(_ info: FamilyInfo) -> some View {
+        Section {
+            Button(role: .destructive) {
+                visibleCode = nil
+                if info.owner {
+                    Task {
+                        await store.run {
+                            let warning = try await store.familyDeletionWarning()
+                            guard verified, phase == .active else { return }
+                            // 确认内容和版本必须来自同一次核对，避免误删提示后新增的账目。
+                            pending = .delete(warning, version: store.snapshot?.version)
+                        }
+                    }
+                } else {
+                    pending = .delete("注销后无法再访问家庭账本。已记流水和备注会保留，昵称会隐藏。", version: nil)
+                }
+            } label: {
+                Label(info.owner ? "注销并删除家庭账本" : "注销我的成员身份", systemImage: "trash")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .disabled(info.owner && info.members.count > 1)
+            .accessibilityIdentifier("family.delete")
         } footer: {
-            if let info = store.family, info.owner && info.members.count > 1 {
+            if info.owner && info.members.count > 1 {
                 Text("删除家庭账本前，需先移除其他成员。")
             }
         }
+        .listRowSeparator(.hidden)
     }
 
     private func load() async {
         await store.run {
             verified = false
+            visibleCode = nil
+            inviteUpdated = false
             try await store.loadFamily()
             verified = phase == .active
+            if verified { store.deferRecoveryReminder() }
         }
     }
 
     private func perform(_ action: FamilyAction) {
         Task {
             await store.run {
+                visibleCode = nil
+                inviteUpdated = false
                 switch action {
-                case .remove(let member):
+                case .remove(let member, _):
                     try await store.removeMember(member.id)
+                    inviteUpdated = true
                 case .invite:
                     try await store.rotateInvite()
+                    inviteUpdated = true
                 case .recovery:
+                    recoveryUpdated = false
                     try await store.rotateRecovery()
-                    showRecovery = true
+                    // 更新成功也不自动亮出明文，查看和隐藏由同一个按钮完成。
+                    recoveryUpdated = true
                 case .leave:
                     store.leave()
-                case .delete:
-                    try await store.deleteAccount()
+                case .delete(_, let version):
+                    try await store.deleteAccount(confirmedVersion: version)
                 }
             }
         }
@@ -209,7 +373,7 @@ struct FamilyView: View {
 
 // 所有会影响其他设备或造成数据删除的操作都需要二次确认。
 private enum FamilyAction {
-    case remove(Member), invite, recovery, leave(Bool), delete(Bool)
+    case remove(Member, duplicate: Bool), invite, recovery, leave(Bool), delete(String, version: UUID?)
 
     var title: String {
         switch self {
@@ -222,16 +386,17 @@ private enum FamilyAction {
 
     var warning: String {
         switch self {
-        case .remove(let member):
-            return "移除“\(member.name)”（尾号 \(member.id.suffix(6))）并更新邀请码？该成员的历史流水会保留并隐藏昵称。"
+        case .remove(let member, let duplicate):
+            let suffix = duplicate ? "（尾号 \(member.id.suffix(6))）" : ""
+            return "移除「\(member.name)」\(suffix)？原邀请码将失效，历史流水保留并隐藏昵称。"
         case .invite:
             return "原邀请码将立即失效，已加入的家人不受影响。"
         case .recovery:
             return "旧恢复码将失效，请立即妥善保存新码。"
         case .leave(let owner):
             return owner ? "请先保存管理恢复码。退出后需要它才能恢复管理权限。" : "退出仅清除本机登录。再次加入需要有效邀请码。"
-        case .delete(let owner):
-            return owner ? "注销将永久删除家庭账本和全部流水。此操作无法撤销。" : "注销将撤销你的访问权限。已记流水和备注会保留，昵称将隐藏。"
+        case .delete(let warning, _):
+            return warning
         }
     }
 }

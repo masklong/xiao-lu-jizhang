@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS entries (
   category TEXT NOT NULL, date TEXT NOT NULL, note TEXT NOT NULL,
   author TEXT NOT NULL, PRIMARY KEY(family, id)
 );
-CREATE INDEX IF NOT EXISTS by_date ON entries(family, date DESC);
+CREATE INDEX IF NOT EXISTS by_date ON entries(family, date);
 """
 
 
@@ -56,6 +56,7 @@ def check_schema(db):
                          (SELECT recovery_digest FROM families LIMIT 1),
                          (SELECT owner FROM members LIMIT 1),
                          (SELECT id FROM deleted_resources LIMIT 1)""").fetchone()
+    db.execute("SELECT workspace_version,workspace_base,changed_resource,changed_id FROM families LIMIT 1").fetchone()
 
 
 def upgrade_members(db):
@@ -84,21 +85,23 @@ def initialize(path):
     with closing(connect(path, create=True)) as db, db:
         db.executescript("BEGIN IMMEDIATE;\n" + BASE_SCHEMA)
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 2:
+        if version == 3:
             check_schema(db)
             return
-        if version not in (0, 1):
+        if version not in (0, 1, 2):
             raise RuntimeError("账本数据版本与当前服务不兼容")
         if version == 0:
             upgrade_members(db)
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise RuntimeError("旧账本关联异常，请先检查备份")
 
-        workspace_schema.upgrade(db)
+        if version < 2:
+            workspace_schema.upgrade(db)
+        workspace_schema.upgrade_sync(db)
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise RuntimeError("升级后账本关联异常，请先检查备份")
         check_schema(db)
-        db.execute("PRAGMA user_version=2")
+        db.execute("PRAGMA user_version=3")
 
 
 def digest(token):
@@ -135,8 +138,8 @@ def register(db, body, create, create_key):
             raise Failure(403, "建家密钥不正确")
         code = secrets.token_hex(10).upper()
         family, salt = code[:8], secrets.token_bytes(16)
-        db.execute("INSERT INTO families(selector,salt,verifier) VALUES (?,?,?)",
-                   (family, salt, verifier(code, salt)))
+        db.execute("INSERT INTO families(selector,salt,verifier,workspace_version) VALUES (?,?,?,?)",
+                   (family, salt, verifier(code, salt), str(uuid4())))
         workspace_schema.create_primary(db, family)
         response["recoveryCode"] = reset_recovery(db, family)
     else:
@@ -193,18 +196,23 @@ def remove_member(db, member, target=None):
     uid = target or member["id"]
     if not db.execute("DELETE FROM members WHERE family=? AND id=?", (family, uid)).rowcount:
         raise Failure(404, "成员不存在")
-    db.execute("""UPDATE entries SET author='已退出成员',author_id=NULL,revision=revision+1
-                  WHERE family=? AND author_id=?""", (family, uid))
+    # 匿名化可能影响多笔流水，其他设备下次同步必须获取全量。
+    if db.execute("""UPDATE entries SET author='已退出成员',author_id=NULL,revision=revision+1
+                     WHERE family=? AND author_id=?""", (family, uid)).rowcount:
+        workspace.changed(db, family)
     # 被移除的设备不能使用保存的旧邀请码重新加入。
     return {"code": invite(db, family)} if target else {}
 
 
-def route(db, method, path, auth, body, if_match, create_key):
+def route(db, method, path, auth, body, if_match, create_key, base=None):
     # 修改前先占有写事务，确保撤销令牌、轮换授权和数据写入不会交错。
     db.execute("BEGIN" if method == "GET" else "BEGIN IMMEDIATE")
     if method == "GET" and path in ("/health", "/api/health"):
         check_schema(db)
         return {"status": "ok"}
+    if method == "GET" and path == "/api/setup":
+        # 只公开建家表单需要的开关，实际申请仍由 register 校验密钥。
+        return {"requiresCreateKey": bool(create_key)}
     if method == "POST":
         if path in ("/api/create", "/api/join"):
             return register(db, body, path == "/api/create", create_key)
@@ -226,7 +234,12 @@ def route(db, method, path, auth, body, if_match, create_key):
         return {"recoveryCode": reset_recovery(db, family)}
     if method == "DELETE":
         if path == "/api/me":
+            # 提示和确认之间若有账目变化，保留整个家庭，要求重新核对删除范围。
+            if member["owner"] and base is not None:
+                version = db.execute("SELECT workspace_version FROM families WHERE selector=?", (family,)).fetchone()[0]
+                if base != version:
+                    raise Failure(412, "账本已变化，请重新确认注销范围")
             return remove_member(db, member)
         if re.fullmatch(r"/api/members/[0-9a-f-]{36}", path):
             return remove_member(db, member, path.split("/")[-1])
-    return workspace.route(db, member, method, path, body, if_match)
+    return workspace.route(db, member, method, path, body, if_match, base)

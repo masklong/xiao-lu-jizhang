@@ -1,37 +1,5 @@
 import Foundation
 
-enum AssetKind {
-    static func title(_ kind: String) -> String {
-        switch kind {
-        case "cash": return "现金"
-        case "bank": return "储蓄卡"
-        case "wallet": return "电子钱包"
-        case "investment": return "投资理财"
-        case "receivable": return "应收款"
-        case "credit": return "信用卡"
-        case "loan": return "贷款"
-        default: return "其他"
-        }
-    }
-
-    static func symbol(_ kind: String) -> String {
-        switch kind {
-        case "cash": return "banknote.fill"
-        case "bank": return "building.columns.fill"
-        case "wallet": return "wallet.pass.fill"
-        case "investment": return "chart.line.uptrend.xyaxis"
-        case "receivable": return "person.crop.circle.badge.plus"
-        case "credit": return "creditcard.fill"
-        case "loan": return "calendar.badge.clock"
-        default: return "tray.fill"
-        }
-    }
-
-    static func isCredit(_ kind: String) -> Bool {
-        kind == "credit" || kind == "loan"
-    }
-}
-
 enum AssetBalance {
     // 记账金额与转账金额一律为正，负号只由收支方向或账户所处的一侧决定。
     static func change(_ entry: Entry) -> Decimal {
@@ -61,19 +29,88 @@ enum AssetBalance {
 
     // 沿用记账金额的精度和上限，期初与目标余额额外允许零。
     static func signed(_ input: String, negative: Bool) -> Int? {
-        let text = input.trimmed
-        if text.range(of: #"^0{1,10}([.,]0{0,2})?$"#, options: .regularExpression) != nil { return 0 }
-        guard let cents = LedgerMoney.cents(text) else { return nil }
+        guard let cents = LedgerMoney.cents(input, allowZero: true) else { return nil }
         return negative ? -cents : cents
     }
 
-    // 余额调整保存差额；使用打开编辑器时的旧余额做并发校验。
+    // 余额调整保存差额，始终使用用户最后核对的余额做并发校验。
     static func adjustment(from balance: Decimal, to target: Int) -> (before: Int, amount: Int)? {
         let delta = Decimal(target) - balance
         guard delta != 0, abs(delta) <= Decimal(Entry.maxAmount),
               let before = Int(exactly: NSDecimalNumber(decimal: balance)),
               let amount = Int(exactly: NSDecimalNumber(decimal: delta)) else { return nil }
         return (before, amount)
+    }
+
+    // 只有可用的信用卡或贷款才能一键填入欠款。隐藏金额时不向表单或读屏暴露余额。
+    static func repaymentAmount(for account: LedgerAccount?, balances: [String: Decimal], hidden: Bool) -> Int? {
+        guard !hidden, let account, !account.archived, AssetKind.isCredit(account.kind),
+              let balance = balances[account.id], balance < 0, -balance <= Decimal(Entry.maxAmount) else { return nil }
+        return Int(exactly: NSDecimalNumber(decimal: -balance))
+    }
+
+    // 全额填入只对当时的转入账户及欠款有效。更换账户或余额变化后必须重新填入或手动输入。
+    struct DebtFill: Equatable {
+        let accountID: String
+        let amount: Int
+
+        func matches(destination: String, balances: [String: Decimal]) -> Bool {
+            accountID == destination && balances[destination] == -Decimal(amount)
+        }
+    }
+
+    // 转入信用卡或贷款时，连同本次看到的余额一起提交，由服务器在写入事务内复核。
+    static func transfer(id: String, source: String, destination: String, amount: Int, date: String, note: String,
+                         fill: DebtFill?, accounts: [LedgerAccount], balances: [String: Decimal]) -> LedgerMovement? {
+        guard source != destination, accounts.contains(where: { $0.id == source && !$0.archived }),
+              let target = accounts.first(where: { $0.id == destination && !$0.archived }) else { return nil }
+        if let fill {
+            guard fill.amount == amount, fill.matches(destination: destination, balances: balances) else { return nil }
+        }
+        var expectedBalance: Int?
+        if AssetKind.isCredit(target.kind) {
+            guard let balance = balances[destination],
+                  let cents = Int(exactly: NSDecimalNumber(decimal: balance)) else { return nil }
+            expectedBalance = cents
+        }
+        return LedgerMovement(id: id, kind: "transfer", accountId: source, toAccountId: destination,
+                              amount: amount, date: date, note: note, expectedBalance: expectedBalance)
+    }
+
+    // 隐藏金额时提示不含数字，但余额变化仍会使上次确认失效。
+    struct RepaymentReview: Equatable {
+        let movement: LedgerMovement
+        let balance: Decimal
+        let message: String
+    }
+
+    static func repaymentReview(for movement: LedgerMovement, accounts: [LedgerAccount],
+                                balances: [String: Decimal], hidden: Bool) -> RepaymentReview? {
+        guard movement.kind == "transfer", let id = movement.toAccountId,
+              let card = accounts.first(where: { $0.id == id && AssetKind.isCredit($0.kind) }),
+              let balance = balances[id] else { return nil }
+        let after = balance + Decimal(movement.amount)
+        guard after > 0 else { return nil }
+        let result = hidden ? "将有正余额" : "将有 \(LedgerMoney.display(after)) 正余额"
+        return RepaymentReview(movement: movement, balance: balance,
+                               message: "转入后，「\(card.name)」\(result)。这笔转账不会计入支出。")
+    }
+
+    static func exclusionImpact(balance: Decimal, hidden: Bool) -> String {
+        if hidden { return "家庭净资产将按此账户的余额重新计算。账户余额和历史记录不变。" }
+        guard balance != 0 else { return "账户余额为零，家庭净资产不变。" }
+        let direction = balance > 0 ? "减少" : "增加"
+        return "与计入时相比，家庭净资产将\(direction) \(LedgerMoney.display(abs(balance)))。账户余额和历史记录不变。"
+    }
+
+    // 按每一端原始变动的反方向说明影响，隐藏时也不生成金额的朗读文本。
+    static func undoMessage(for movement: LedgerMovement, accounts: [LedgerAccount], hidden: Bool) -> String {
+        let lines = changes(movement).map { leg in
+            let name = accounts.first { $0.id == leg.id }?.name ?? "原账户"
+            let amount = hidden ? "" : " " + LedgerMoney.display(abs(leg.amount))
+            return "「\(name)」余额" + (leg.amount < 0 ? "增加" : "减少") + amount
+        }
+        return "撤销后，" + lines.joined(separator: "，") + "。收支不变。"
     }
 }
 
@@ -168,7 +205,8 @@ struct AssetSummary {
         debt = owing
         composition = AssetSlice.ranked(positive)
         debtComposition = AssetSlice.ranked(negative)
-        months = history
+        // 所有月份都参与余额回算，趋势图只缓存最近六个有记录月份。
+        months = Array(history.suffix(6))
     }
 }
 

@@ -7,159 +7,182 @@ struct BudgetView: View {
     @State private var unit = ReportPeriod.Unit.month
     @State private var draft: BudgetDraft?
     @State private var detail: ReportDetail?
-    @State private var pendingCopies: [String: String] = [:]
+    @State private var copyReceipt: String?
+    @AccessibilityFocusState private var totalFocused: Bool
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 14) {
+            VStack(spacing: 16) {
                 let period = ReportPeriod(unit, containing: month)
                 PeriodControls(date: $month, unit: $unit, period: period, budget: true)
                 if let period, let book = store.currentBook {
                     content(BudgetSummary(entries: store.entries, budgets: store.budgets, bookID: book.id, period: period))
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 18)
             .padding(.vertical, 8)
         }
         .refreshable { await store.refresh() }
-        .sheet(item: $draft) { BudgetEditor(draft: $0) }
-        .sheet(item: $detail) { ReportEntries(detail: $0) }
+        .sheet(item: $draft, onDismiss: { totalFocused = true }) { BudgetEditor(draft: $0) }
+        .sheet(item: $detail, onDismiss: { totalFocused = true }) { ReportEntries(detail: $0) }
+        .overlay(alignment: .bottom) {
+            if let copyReceipt {
+                Label(copyReceipt, systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(LedgerStyle.onAccent)
+                    .padding(.horizontal, 18).padding(.vertical, 12)
+                    .background(LedgerStyle.accent, in: RoundedRectangle(cornerRadius: 20))
+                    .padding(.horizontal, 18).padding(.bottom, 10)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("budget.copied")
+                    .onAppear { AccessibilityNotification.Announcement(copyReceipt).post() }
+            }
+        }
+        .sensoryFeedback(.success, trigger: copyReceipt) { _, new in new != nil }
+        .task(id: copyReceipt) {
+            guard copyReceipt != nil else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            copyReceipt = nil
+        }
+        .onChange(of: month) { _, _ in copyReceipt = nil }
+        .onChange(of: unit) { _, _ in copyReceipt = nil }
         .onChange(of: store.currentBook?.id) { _, _ in
-            draft = nil
-            detail = nil
+            copyReceipt = nil
         }
     }
 
     @ViewBuilder private func content(_ summary: BudgetSummary) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("总预算").font(.headline)
-                Spacer()
-                Button {
-                    draft = BudgetDraft(summary: summary, editing: summary.total?.budget)
-                } label: {
-                    Label(summary.total == nil ? "设置总预算" : "编辑", systemImage: "pencil")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .foregroundStyle(LedgerStyle.ink)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .ledgerGlass(in: Capsule(), tint: LedgerStyle.honey.opacity(0.26))
-                .disabled(store.busy)
-                .accessibilityIdentifier("budget.total")
-            }
+        let row = typeSize.ledgerRow(spacing: 8)
+        VStack(alignment: .leading, spacing: 14) {
             if let usage = summary.total {
-                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .lastTextBaseline))
-                layout {
-                    Text(usage.exceeded ? "超支" : "剩余").font(.subheadline.weight(.medium))
-                    Text(LedgerMoney.display(abs(usage.balance)))
-                        .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                        .foregroundStyle(usage.exceeded ? Color.red : LedgerStyle.ink)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        .accessibilityIdentifier("budget.remaining")
+                HStack {
+                    Text(usage.exceeded ? "预算已超出" : "预算剩余").font(.headline)
+                    Spacer()
+                    editButton(summary).accessibilityFocused($totalFocused)
                 }
+                Text(LedgerMoney.display(abs(usage.balance)))
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
+                    .foregroundStyle(usage.exceeded ? Color.red : LedgerStyle.ink)
+                    .lineLimit(1).minimumScaleFactor(0.5)
+                    .accessibilityIdentifier("budget.remaining")
                 BudgetProgress(usage: usage)
-            }
-            let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
-            row {
-                metric("已用", amount: summary.spent, identifier: "budget.spent")
-                if let usage = summary.total {
-                    metric("预算", amount: usage.limit, identifier: "budget.limit")
+                row {
+                    LedgerMetric(title: "已用", amount: summary.spent, id: "budget.spent")
+                    LedgerMetric(title: "总预算", amount: usage.limit, id: "budget.limit")
                 }
-            }
-            Divider()
-            row {
-                dailyLimit(summary)
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 6) }
-                Button {
-                    detail = ReportDetail(period: summary.period, category: nil, expense: true)
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("消费明细")
-                        Image(systemName: "chevron.right").font(.caption)
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                .lineLimit(1).minimumScaleFactor(0.5)
+                row {
+                    if usage.balance > 0 { dailyLimit(usage, summary: summary) }
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 6) }
+                    if summary.spent > 0 { detailsButton(summary) }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(LedgerStyle.accent)
-                .accessibilityIdentifier("budget.details")
+            } else {
+                // 没有总预算时先显示真实支出，可复制上期计划时优先提供复制入口。
+                row {
+                    LedgerMetric(title: unit == .month ? "当月支出" : "当年支出",
+                                 amount: summary.spent, id: "budget.spent",
+                                 font: .system(.title, design: .rounded, weight: .bold))
+                        .lineLimit(1).minimumScaleFactor(0.5)
+                    if summary.spent > 0 { detailsButton(summary) }
+                }
+                if let source = summary.previous {
+                    LimitDisclosure(limits: source, difference: nil)
+                        .id(source.period + summary.bookID)
+                    copyButton(summary, from: source)
+                } else if !summary.categories.isEmpty {
+                    Text("已设 \(summary.categories.count) 类预算，尚无总限额")
+                        .font(.subheadline).foregroundStyle(LedgerStyle.secondary)
+                        .accessibilityIdentifier("budget.categoryOnly")
+                } else {
+                    Text("设好总额，就能看到剩余预算和每天可用的钱。")
+                        .font(.subheadline).foregroundStyle(LedgerStyle.secondary).lineSpacing(3)
+                }
+                editButton(summary).accessibilityFocused($totalFocused)
             }
         }
         .padding(18)
         .foregroundStyle(LedgerStyle.ink)
         .ledgerHero()
-        if let source = summary.previousKey {
-            copyButton(summary, from: source)
-        }
         categoryBudgets(summary)
-        Text("月预算和年预算各自计算。总预算覆盖所有支出，分类预算用于单独控制各类开销。")
-            .font(.footnote)
-            .foregroundStyle(LedgerStyle.ink.opacity(0.72))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 4)
     }
 
-    private func metric(_ title: String, amount: Decimal, identifier: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.subheadline).foregroundStyle(LedgerStyle.ink.opacity(0.76))
-            Text(LedgerMoney.display(amount))
-                .font(.system(.title3, design: .rounded, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .accessibilityIdentifier(identifier)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder private func dailyLimit(_ summary: BudgetSummary) -> some View {
-        if let usage = summary.total {
-            if let daily = usage.dailyAvailable(days: summary.remainingDays) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("剩 \(summary.remainingDays) 天").font(.footnote).foregroundStyle(LedgerStyle.ink.opacity(0.76))
-                    Text("日均可用 \(LedgerMoney.display(daily))")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .accessibilityIdentifier("budget.daily")
-                }
-            } else {
-                Text("本期已结束").font(.subheadline)
+    private func detailsButton(_ summary: BudgetSummary) -> some View {
+        Button {
+            detail = ReportDetail(period: summary.period, category: nil, expense: true, bookID: summary.bookID)
+        } label: {
+            HStack(spacing: 4) {
+                Text("消费明细")
+                Image(systemName: "chevron.right").font(.caption)
             }
+            .font(.subheadline.weight(.semibold))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(LedgerStyle.accent)
+        .accessibilityIdentifier("budget.details")
+    }
+
+    @ViewBuilder private func dailyLimit(_ usage: BudgetUsage, summary: BudgetSummary) -> some View {
+        let days = summary.remainingDays
+        if let daily = usage.dailyAvailable(days: days) {
+            DailyMetric(amount: daily, period: summary.period, remainingDays: days)
         } else {
-            Text("设置后可查看日均可用额度")
-                .font(.subheadline).foregroundStyle(LedgerStyle.ink.opacity(0.76))
+            Text("本期已结束").font(.subheadline).foregroundStyle(LedgerStyle.secondary)
         }
     }
 
-    private func copyButton(_ summary: BudgetSummary, from source: String) -> some View {
+    private func copyButton(_ summary: BudgetSummary, from source: BudgetLimits) -> some View {
         Button {
             Task {
-                await store.run {
-                    guard store.currentBook?.id == summary.bookID else { throw Failure("账本已切换，请重新选择预算") }
-                    // 相同账本、目标周期的一次复制若响应丢失，重试仍使用同一标识。
-                    let key = summary.bookID + "/" + summary.period.key
-                    let id = pendingCopies[key] ?? UUID().uuidString.lowercased()
-                    pendingCopies[key] = id
-                    try await store.copyBudgets(id: id, bookId: summary.bookID, sourcePeriod: source, period: summary.period.key)
-                    pendingCopies[key] = nil
+                await store.runSaving {
+                    guard source.amounts == BudgetLimits(store.budgets, bookID: summary.bookID, period: source.period).amounts else {
+                        throw Failure("上期预算已变化，请重新核对限额。")
+                    }
+                    let outcome = try await store.copyAndCheckBudgets(bookID: summary.bookID, from: source.period,
+                                                                      to: summary.period.key)
+                    guard store.currentBook?.id == summary.bookID,
+                          ReportPeriod(unit, containing: month)?.key == summary.period.key else { return }
+                    switch outcome {
+                    case .copied(let message): copyReceipt = message
+                    case .refreshed: store.bookNotice = "已同步本期预算，请核对金额。"
+                    }
                 }
             }
         } label: {
-            Label("复制\(unit == .month ? "上月" : "上年")预算（\(source)）", systemImage: "doc.on.doc")
+            let waiting = store.saving && store.slowOperation
+            let title = unit == .month ? "复制上月预算" : "复制上年预算"
+            Label(title, systemImage: "doc.on.doc")
+                .opacity(waiting ? 0 : 1)
+                .overlay { if waiting { ProgressView().controlSize(.small) } }
+                .accessibilityLabel(waiting ? "正在复制" : title)
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(LedgerStyle.accent)
-        .ledgerGlass(in: Capsule())
+        .ledgerPrimaryButton()
         .disabled(store.busy)
         .accessibilityIdentifier("budget.copy")
+    }
+
+    private func editButton(_ summary: BudgetSummary, category: String? = nil) -> some View {
+        let total = category == nil
+        let title = summary.total == nil ? "设置总预算" : "编辑"
+        let primary = total && summary.total == nil && summary.previousKey == nil
+        return Button {
+            draft = BudgetDraft(summary: summary, editing: total ? summary.total?.budget : nil, category: category ?? "")
+        } label: {
+            Label(total ? title : "添加分类", systemImage: total ? "pencil" : "plus")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 12)
+                .frame(maxWidth: total && summary.total == nil ? .infinity : nil, minHeight: primary ? 48 : 44)
+                .foregroundStyle(primary ? LedgerStyle.onAccent : LedgerStyle.accent)
+                .background(primary ? LedgerStyle.accent : LedgerStyle.sky, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(store.busy)
+        .accessibilityIdentifier(total ? "budget.total" : "budget.add")
     }
 
     private func categoryBudgets(_ summary: BudgetSummary) -> some View {
@@ -168,33 +191,20 @@ struct BudgetView: View {
                 Text("分类预算").font(.headline)
                 Spacer()
                 if let first = summary.availableCategories.first {
-                    Button {
-                        draft = BudgetDraft(summary: summary, category: first)
-                    } label: {
-                        Label("添加分类", systemImage: "plus")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 44)
-                            .foregroundStyle(LedgerStyle.accent)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .ledgerGlass(in: Capsule())
-                    .disabled(store.busy)
-                    .accessibilityIdentifier("budget.add")
+                    editButton(summary, category: first)
                 }
             }
             if summary.categories.isEmpty {
-                Text("还没有分类预算，可为餐饮、购物等设置限额。")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                Text("可单独为餐饮、购物等分类设上限，不会加到总预算里。")
+                    .font(.subheadline).foregroundStyle(LedgerStyle.secondary).lineSpacing(3)
             } else {
-                if let total = summary.total, summary.categoryLimits > total.limit {
-                    Label("分类预算合计超过总预算", systemImage: "exclamationmark.triangle")
-                        .font(.subheadline).foregroundStyle(LedgerStyle.accent)
+                if let excess = summary.limits.excess {
+                    LimitDisclosure(limits: summary.limits, difference: excess)
+                        .id(summary.period.key + summary.bookID)
                 }
                 ForEach(summary.categories) { usage in
-                    Divider()
                     category(usage, in: summary)
+                        .padding(.vertical, 4)
                 }
             }
         }
@@ -205,7 +215,7 @@ struct BudgetView: View {
     private func category(_ usage: BudgetUsage, in summary: BudgetSummary) -> some View {
         let name = usage.budget.category
         return VStack(spacing: 6) {
-            let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
+            let row = typeSize.ledgerRow(spacing: 8)
             row {
                 HStack(spacing: 10) {
                     CategoryIcon(category: name)
@@ -220,12 +230,15 @@ struct BudgetView: View {
                     }
                     .disabled(store.busy)
                     .accessibilityIdentifier("budget.category.\(name)")
-                    Button {
-                        detail = ReportDetail(period: summary.period, category: name, expense: true)
-                    } label: {
-                        Text("明细").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    if usage.spent > 0 {
+                        Button {
+                            detail = ReportDetail(period: summary.period, category: name, expense: true, bookID: summary.bookID)
+                        } label: {
+                            Text("明细").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("查看\(name)消费明细")
+                        .accessibilityIdentifier("budget.details.\(name)")
                     }
-                    .accessibilityIdentifier("budget.details.\(name)")
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(LedgerStyle.accent)
@@ -240,8 +253,55 @@ struct BudgetView: View {
                     .foregroundStyle(usage.exceeded ? Color.red : LedgerStyle.accent)
             }
             .font(.footnote)
-            .minimumScaleFactor(0.75)
+            .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+// 复制前和限额差异提醒共享同一份清单。默认收起，金额变化时随快照同步。
+private struct LimitDisclosure: View {
+    let limits: BudgetLimits
+    let difference: Decimal?
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    if let difference {
+                        Text("分类限额合计比总预算高 \(LedgerMoney.display(difference))")
+                    } else {
+                        Text("预览 \(limits.period) 的预算")
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption.bold())
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(LedgerStyle.accent)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "已展开" : "已收起")
+            .accessibilityIdentifier(difference == nil ? "budget.preview" : "budget.checkLimits")
+            if expanded {
+                LabeledContent("总预算", value: limits.total.map { LedgerMoney.display(Decimal($0.amount)) } ?? "未设置")
+                if !limits.categories.isEmpty {
+                    LabeledContent("分类限额合计", value: LedgerMoney.display(limits.categorySum))
+                    ForEach(limits.categories) { item in
+                        LabeledContent(item.category, value: LedgerMoney.display(Decimal(item.amount)))
+                            .foregroundStyle(LedgerStyle.secondary)
+                    }
+                }
+                if difference != nil {
+                    Text("这是限额之间的差额，不代表实际消费超支。").font(.footnote)
+                        .foregroundStyle(LedgerStyle.secondary)
+                }
+            }
+        }
+        .font(.subheadline.monospacedDigit())
     }
 }
 

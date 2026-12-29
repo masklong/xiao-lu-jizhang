@@ -1,69 +1,163 @@
 import SwiftUI
 
 struct MonthlyCard: View {
+    @EnvironmentObject private var store: Store
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var month: Date
     let summary: LedgerSummary
     let compact: Bool
+    let saved: UUID?
+    @State private var choosing = false
+    @AppStorage(LedgerPreferences.amountPrivacyKey) private var hidden = false
+    @State private var enlarged: AmountDetail?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 6) {
-                Text(LedgerDate.monthTitle(month))
-                    .font(.headline.monospacedDigit())
-                    .accessibilityIdentifier("book.month")
-                Spacer(minLength: 0)
-                HStack(spacing: 0) {
-                    monthButton(-1)
-                    Divider().frame(height: 15)
-                    monthButton(1)
+        VStack(alignment: .leading, spacing: compact ? 0 : 8) {
+            HStack(spacing: 0) {
+                Button {
+                    choosing = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(LedgerDate.monthTitle(month)).font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+                        Image(systemName: "chevron.down").font(.caption2.bold())
+                    }
+                    .frame(minHeight: 44).contentShape(Rectangle())
                 }
-                .ledgerGlass(in: Capsule(), interactive: false)
+                .accessibilityHint("选择月份")
+                .accessibilityIdentifier("book.month")
+                Spacer(minLength: 2)
+                if !typeSize.isAccessibilitySize, summary.monthKey != LedgerDate.monthKey(Date()) {
+                    Button("本月") { month = Date() }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityLabel("回到本月")
+                        .accessibilityIdentifier("book.today")
+                }
+                monthButton(-1)
+                monthButton(1)
             }
-            // 搜索键盘出现时仍能切月，把屏幕空间留给搜索结果。
+            .buttonStyle(.plain)
+            .padding(.trailing, -10)
             if !compact {
-                // 金额优先保留原始字号，宽度不足时移除图形，再给长金额缩放空间。
+                // 宽度不足时先让插画退出，完整显示大额数字与辅助字号。
                 ViewThatFits(in: .horizontal) {
                     if !typeSize.isAccessibilitySize {
-                        HStack(spacing: 8) {
-                            spending.fixedSize()
+                        HStack(spacing: 4) {
+                            amounts(illustrated: true).fixedSize(horizontal: true, vertical: false)
                             Spacer(minLength: 0)
-                            FamilyEmblem().frame(width: 83, height: 70).accessibilityHidden(true)
+                            Image("ReadingDeer")
+                                .resizable().scaledToFit()
+                                .frame(width: 118, height: 118)
+                                .rotationEffect(.degrees(reduceMotion || saved == nil ? 0 : -6), anchor: .bottom)
+                                .animation(reduceMotion ? nil : .spring(duration: 0.38, bounce: 0.36), value: saved)
+                                .accessibilityHidden(true)
                         }
                     }
-                    spending
-                        .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                    amounts(illustrated: false)
                 }
-                Divider().overlay(LedgerStyle.ink.opacity(0.08))
-                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
-                layout {
-                    metric("收入", amount: summary.income, id: "book.income")
-                    metric("结余", amount: summary.balance, id: "book.balance")
-                }
+                .padding(.bottom, 13)
             }
         }
-        .lineLimit(1)
-        .minimumScaleFactor(0.48)
+        .foregroundStyle(compact ? LedgerStyle.ink : LedgerStyle.forest)
         .padding(.horizontal, 20)
-        .padding(.top, compact ? 6 : 13)
-        .padding(.bottom, compact ? 6 : 20)
-        .foregroundStyle(LedgerStyle.ink)
-        .ledgerHero()
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: summary.spent)
+        .padding(.top, compact ? 1 : 8)
+        .padding(.bottom, compact ? 1 : 10)
+        .background(compact ? LedgerStyle.surface : LedgerStyle.honey,
+                    in: RoundedRectangle(cornerRadius: compact ? 16 : 25, style: .continuous))
+        .onChange(of: store.currentBook?.id) { _, _ in enlarged = nil }
+        .onChange(of: summary.monthKey) { _, _ in enlarged = nil }
+        .sheet(item: $enlarged) { amount in
+            if !hidden, let book = store.currentBook {
+                VStack(spacing: 20) {
+                    Text(book.name).font(.subheadline).foregroundStyle(LedgerStyle.secondary)
+                    Text(LedgerDate.monthTitle(month) + " · " + amount.id).font(.headline)
+                    Text(LedgerMoney.display(store.monthlySummary(month)[keyPath: amount.field]))
+                        .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .lineLimit(1).minimumScaleFactor(0.5)
+                        .textSelection(.enabled)
+                    Button("完成") { enlarged = nil }.frame(minHeight: 44)
+                }
+                .multilineTextAlignment(.center)
+                .padding(24)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
+        }
+        .sheet(isPresented: $choosing) {
+            MonthPicker(month: $month)
+                .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(410), .large])
+                .presentationDragIndicator(.visible)
+        }
     }
 
-    private var spending: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("本月支出")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(LedgerStyle.ink.opacity(0.75))
-            Text(LedgerMoney.display(summary.spent))
+    private func amounts(illustrated: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("本月支出").font(.subheadline.weight(.medium))
+            amount("本月支出", field: \.spent, id: "book.spent", illustrated: illustrated)
                 .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                .monospacedDigit()
-                .contentTransition(.numericText())
-                .accessibilityIdentifier("book.spent")
+            ViewThatFits(in: .horizontal) {
+                if !typeSize.isAccessibilitySize {
+                    HStack(spacing: 22) { metrics }.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 10) { metrics }
+                    .minimumScaleFactor(0.65)
+            }
+            .padding(.top, 12)
+        }
+        .lineLimit(1)
+        .monospacedDigit()
+        .contentTransition(reduceMotion || hidden ? .identity : .numericText())
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: summary.spent)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: summary.income)
+    }
+
+    @ViewBuilder private var metrics: some View {
+        metric("收入", \.income, "book.income")
+        metric("结余", \.balance, "book.balance")
+    }
+
+    private func metric(_ title: String, _ field: KeyPath<LedgerSummary, Decimal>, _ id: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption.weight(.medium))
+            amount(title, field: field, id: id, illustrated: false)
+                .font(.system(.headline, design: .rounded, weight: .semibold))
+        }
+    }
+
+    // 普通金额保留一行文本。空间不足先撤下插画，仍放不下才出现放大操作。
+    private struct AmountDetail: Identifiable {
+        let id: String
+        let field: KeyPath<LedgerSummary, Decimal>
+    }
+
+    @ViewBuilder private func amount(_ title: String, field: KeyPath<LedgerSummary, Decimal>, id: String, illustrated: Bool) -> some View {
+        if hidden {
+            Text("••••").accessibilityLabel("金额已隐藏").accessibilityIdentifier(id)
+        } else {
+            let value = LedgerMoney.display(summary[keyPath: field])
+            let label = Text(value).accessibilityIdentifier(id)
+            if illustrated {
+                label.fixedSize()
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    label.fixedSize()
+                    HStack(spacing: 2) {
+                        label.minimumScaleFactor(0.5)
+                        Button {
+                            enlarged = AmountDetail(id: title, field: field)
+                        } label: {
+                            Image(systemName: "plus.magnifyingglass")
+                                .font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看完整" + title)
+                        .accessibilityIdentifier(id + ".expand")
+                    }
+                    .onTapGesture { enlarged = AmountDetail(id: title, field: field) }
+                }
+            }
         }
     }
 
@@ -74,54 +168,83 @@ struct MonthlyCard: View {
         } label: {
             Label(step < 0 ? "上个月" : "下个月", systemImage: step < 0 ? "chevron.left" : "chevron.right")
                 .labelStyle(.iconOnly)
-                .font(.subheadline.weight(.semibold))
+                .font(.subheadline.bold())
                 .frame(width: 44, height: 44)
-                .contentShape(Circle())
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .disabled(next == nil)
         .accessibilityIdentifier(step < 0 ? "book.previousMonth" : "book.nextMonth")
     }
-
-    private func metric(_ title: String, amount: Decimal, id: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.subheadline).foregroundStyle(LedgerStyle.ink.opacity(0.75))
-            Text(LedgerMoney.display(amount))
-                .font(.system(.title3, design: .rounded, weight: .semibold))
-                .monospacedDigit()
-                .contentTransition(.numericText())
-                .accessibilityIdentifier(id)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
 }
 
-// 家庭标记属于内容插图，不让它和可交互的月份按钮一起合并。
-private struct FamilyEmblem: View {
-    @Environment(\.colorScheme) private var scheme
+// 选月前只在弹层内翻年，取消不会改变首页月份。
+struct MonthPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Binding var month: Date
+    @State private var year: Int
+
+    init(month: Binding<Date>) {
+        _month = month
+        _year = State(initialValue: Calendar(identifier: .gregorian).component(.year, from: month.wrappedValue))
+    }
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(LinearGradient(colors: [.white.opacity(0.80), LedgerStyle.honey, .orange],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay(Circle().strokeBorder(.white.opacity(0.65), lineWidth: 1))
-                .frame(width: 33, height: 33)
-                .offset(x: 20, y: -14)
-            Image(systemName: "house.fill")
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(LinearGradient(colors: [scheme == .dark ? .white : Color(red: 0.12, green: 0.84, blue: 0.77),
-                                                         scheme == .dark ? LedgerStyle.accent : LedgerStyle.action,
-                                                         Color(red: 0.02, green: 0.38, blue: 0.59)],
-                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
-                .shadow(color: LedgerStyle.action.opacity(0.26), radius: 6, y: 6)
-                .frame(width: 59, height: 55)
-                .offset(x: -5, y: 5)
-            Image(systemName: "sparkle")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(.white)
-                .offset(x: -25, y: -19)
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    HStack {
+                        yearButton(-1)
+                        Spacer()
+                        Text(String(year) + " 年").font(.title3.bold()).monospacedDigit()
+                        Spacer()
+                        yearButton(1)
+                    }
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 8) {
+                        ForEach(1...12, id: \.self) { number in
+                            let key = String(format: "%04d-%02d", year, number)
+                            let selected = LedgerDate.monthKey(month) == key
+                            Button {
+                                guard let date = LedgerDate.date(key + "-01") else { return }
+                                select(date)
+                            } label: {
+                                Text("\(number) 月").font(.body.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                                    .foregroundStyle(selected ? LedgerStyle.onAccent : LedgerStyle.ink)
+                                    .background(selected ? LedgerStyle.accent : LedgerStyle.surface,
+                                                in: RoundedRectangle(cornerRadius: 14))
+                            }
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .accessibilityIdentifier("month." + key)
+                        }
+                    }
+                    Button("回到本月") { select(Date()) }
+                        .font(.headline).frame(minHeight: 44)
+                        .accessibilityIdentifier("month.today")
+                }
+                .padding(.horizontal, 20)
+            }
+            .ledgerScene()
+            .navigationTitle("选择月份")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            }
         }
+    }
+
+    private func yearButton(_ step: Int) -> some View {
+        Button {
+            year += step
+        } label: {
+            Label(step < 0 ? "上一年" : "下一年", systemImage: step < 0 ? "chevron.left" : "chevron.right")
+                .labelStyle(.iconOnly).frame(width: 44, height: 44)
+        }
+        .disabled(!(1...9999).contains(year + step))
+    }
+
+    private func select(_ date: Date) {
+        month = date
+        dismiss()
     }
 }

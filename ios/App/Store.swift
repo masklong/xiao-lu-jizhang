@@ -54,11 +54,21 @@ enum Vault {
 @MainActor
 final class Store: ObservableObject {
     @Published private(set) var session: Session?
+    @Published private(set) var needsCredentialSave = false
+    @Published private(set) var showRecoveryReminder = false
     @Published private(set) var family: FamilyInfo?
-    @Published private(set) var workspace: LedgerWorkspace?
+    @Published private(set) var snapshot: WorkspaceSnapshot?
     @Published private(set) var busy = false
+    @Published private(set) var slowOperation = false
+    @Published private(set) var saving = false
+    @Published private(set) var lastSync: Date?
+    @Published private(set) var refreshFailed = false
+    @Published private(set) var initialCancelled = false
+    @Published private(set) var initialRead: Task<Void, Error>?
+    @Published var bookNotice: String?
     @Published var error: String?
 
+    var pendingCopies = [String: String]()
     private let transport: LedgerHTTP.Transport
     private let save: (Session?) throws -> Void
 
@@ -80,7 +90,17 @@ final class Store: ObservableObject {
     func run(_ action: () async throws -> Void) async {
         guard !busy else { return }
         busy = true
-        defer { busy = false }
+        // 立即防重，只有耗时操作才显示进度，结束时撤销本次计时。
+        let progress = Task {
+            try await Task.sleep(for: .milliseconds(350))
+            try Task.checkCancellation()
+            slowOperation = true
+        }
+        defer {
+            progress.cancel()
+            slowOperation = false
+            busy = false
+        }
         do {
             try await action()
         } catch is CancellationError {
@@ -90,9 +110,24 @@ final class Store: ObservableObject {
         }
     }
 
+    func runSaving(_ action: () async throws -> Void) async {
+        await run {
+            saving = true
+            defer { saving = false }
+            try await action()
+        }
+    }
+
     // 认证请求使用显式地址，其余请求只访问当前会话绑定的服务器。
-    func request<Response: Decodable>(_ path: String, _ method: String, _ body: Data? = nil,
-                                              loginBase: URL? = nil, revision: Int? = nil) async throws -> Response {
+    private func request<Response: Decodable>(_ path: String, _ method: String, _ body: Data? = nil,
+                                              loginBase: URL? = nil) async throws -> Response {
+        let data = try await response(path, method, body, loginBase: loginBase)
+        guard let result = try? JSONDecoder().decode(Response.self, from: data) else { throw Failure.invalidResponse }
+        return result
+    }
+
+    private func response(_ path: String, _ method: String, _ body: Data? = nil,
+                          loginBase: URL? = nil, revision: Int? = nil, version: String? = nil) async throws -> Data {
         try Task.checkCancellation()
         let expected = session
         guard let base = loginBase ?? expected?.base, loginBase == nil || expected == nil else {
@@ -104,6 +139,7 @@ final class Store: ObservableObject {
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let token = expected?.token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+        if let version { request.setValue(version, forHTTPHeaderField: "X-Workspace-Version") }
         if let revision { request.setValue("\"\(revision)\"", forHTTPHeaderField: "If-Match") }
 
         let data: Data
@@ -113,7 +149,9 @@ final class Store: ObservableObject {
         } catch {
             guard expected == session, !Task.isCancelled, !(error is CancellationError),
                   (error as? URLError)?.code != .cancelled else { throw CancellationError() }
-            throw LedgerHTTP.unavailable(method)
+            var failure = LedgerHTTP.unavailable(method)
+            failure.interrupted = true
+            throw failure
         }
 
         // 切换家庭后，旧请求的成功结果和失效通知都不能影响新会话。
@@ -124,15 +162,25 @@ final class Store: ObservableObject {
             try clearRevokedSession()
             throw Failure("登录已失效，请重新加入家庭或使用恢复码")
         }
-        guard http.statusCode == 200 else { throw LedgerHTTP.failure(http.statusCode, path: path, method: method) }
-        guard http.mimeType == "application/json",
-              let result = try? JSONDecoder().decode(Response.self, from: data) else {
-            throw Failure.invalidResponse
+        guard http.statusCode == 200 else {
+            var failure = LedgerHTTP.failure(http.statusCode, path: path, method: method)
+            failure.status = http.statusCode
+            throw failure
         }
-        return result
+        guard http.mimeType == "application/json" else { throw Failure.invalidResponse }
+        return data
     }
 
     // MARK: - 登录与本机凭据
+
+    // 预读只影响表单，旧服务、断网或登录状态变化都交由正式提交时校验。
+    func requiresCreateKey(at address: String) async -> Bool? {
+        struct Setup: Decodable { let requiresCreateKey: Bool }
+
+        guard session == nil, let base = try? Session.apiBase(address) else { return nil }
+        let setup: Setup? = try? await request("setup", "GET", loginBase: base)
+        return setup?.requiresCreateKey
+    }
 
     func enter(_ address: String, _ name: String, _ code: String?, createKey: String? = nil) async throws {
         guard name.trimmed.validName else { throw Failure("请输入 1 到 32 个字符的昵称") }
@@ -170,7 +218,12 @@ final class Store: ObservableObject {
               fields["recoveryCode"].map({ $0 == auth.recoveryCode }) ?? true else {
             throw Failure.invalidResponse
         }
+        showRecoveryReminder = path == "create"
         try persist(next)
+    }
+
+    func deferRecoveryReminder() {
+        showRecoveryReminder = false
     }
 
     private func persist(_ next: Session) throws {
@@ -178,16 +231,45 @@ final class Store: ObservableObject {
         // 服务器已提交，即使钥匙串暂时不可写也保留新码供用户立即备份。
         session = next
         do {
-            try save(next)
+            try saveCurrent(next)
         } catch {
             throw Failure("操作已生效，钥匙串写入失败。请立即备份家庭凭据，重新打开后可能需要再次登录")
         }
     }
 
+    // 只标记当前会话是否需要落盘，不另存旧令牌、旧码或待重放的请求。
+    func saveCurrent(_ current: Session) throws {
+        guard current == session, current.valid else { throw Failure.invalidResponse }
+        do {
+            try save(current)
+            needsCredentialSave = false
+        } catch {
+            needsCredentialSave = true
+            throw Failure("本机凭据保存失败，请解锁设备后重试")
+        }
+    }
+
+    func retryCredentialSave() {
+        guard !busy, needsCredentialSave, let session else { return }
+        do {
+            try saveCurrent(session)
+        } catch {
+            self.error = "本机凭据仍未保存，请解锁设备后重试。当前登录不受影响。"
+        }
+    }
+
     private func reset() {
         session = nil
+        needsCredentialSave = false
+        showRecoveryReminder = false
         family = nil
-        workspace = nil
+        snapshot = nil
+        pendingCopies.removeAll()
+        initialRead?.cancel()
+        initialCancelled = false
+        lastSync = nil
+        refreshFailed = false
+        bookNotice = nil
     }
 
     private func clearRevokedSession() throws {
@@ -231,6 +313,7 @@ final class Store: ObservableObject {
             throw Failure("无法写入钥匙串，尚未提交操作。请解锁设备后重试")
         }
         session = pending
+        needsCredentialSave = false
     }
 
     func rotateRecovery() async throws {
@@ -291,15 +374,26 @@ final class Store: ObservableObject {
         if let id {
             family?.members.removeAll { $0.id == id }
             // 服务端会匿名化原作者并递增关联流水的版本，不能沿用旧快照。
-            workspace = nil
+            snapshot = nil
         }
         try persist(current)
-        if id != nil { try await loadWorkspace() }
+        if id != nil { try await syncWorkspace() }
     }
 
-    func deleteAccount() async throws {
-        let result: [String: String] = try await request("me", "DELETE")
-        guard result.isEmpty else { throw Failure.invalidResponse }
+    // 注销整家前分别重新核对成员和账目。读回失败时不生成可确认的删除提示。
+    func familyDeletionWarning() async throws -> String {
+        guard session?.owner == true else { throw Failure("仅创建者可删除家庭账本") }
+        try await loadFamily()
+        guard family?.members.count == 1 else { throw Failure("请先移除其他成员，再注销并删除家庭账本") }
+        try await syncWorkspace()
+        guard let workspace else { throw Failure("请先同步家庭账本") }
+        return "将永久删除 \(workspace.books.count)\u{00A0}个账本、\(workspace.accounts.count)\u{00A0}个账户和 \(workspace.entries.count)\u{00A0}笔流水。预算、转账和调账也将删除，无法撤销。"
+    }
+
+    func deleteAccount(confirmedVersion: UUID? = nil) async throws {
+        let data = try await response("me", "DELETE", version: confirmedVersion?.uuidString.lowercased())
+        guard let result = try? JSONDecoder().decode([String: String].self, from: data),
+              result.isEmpty else { throw Failure.invalidResponse }
         try clearRevokedSession()
     }
 
@@ -308,25 +402,97 @@ final class Store: ObservableObject {
     func refresh() async {
         await run {
             guard session != nil else { return }
-            try await loadWorkspace()
+            if snapshot != nil {
+                do {
+                    try await syncWorkspace()
+                } catch let failure as Failure where refreshFailed && (failure.interrupted || failure.status == 408 || (failure.status ?? 0) >= 500) {
+                    // 保留旧数据时，网络故障只显示同步时间和重试按钮，不再叠加阻塞弹窗。
+                    return
+                }
+                return
+            }
+
+            // 只允许取消首次读取，取消传递给 URLSession，写请求不共享这个句柄。
+            initialCancelled = false
+            let read = Task { try await syncWorkspace() }
+            initialRead = read
+            defer { initialRead = nil }
+            try await withTaskCancellationHandler {
+                try await read.value
+            } onCancel: {
+                read.cancel()
+            }
         }
     }
 
-    private func loadWorkspace() async throws {
-        let value: LedgerWorkspace = try await request("workspace", "GET")
-        try apply(value)
+    func cancelInitialRead() {
+        guard let initialRead, snapshot == nil else { return }
+        initialCancelled = true
+        initialRead.cancel()
     }
 
-    func apply(_ value: LedgerWorkspace, selecting preferred: String? = nil) throws {
-        try value.validate()
+    // 网络、后台解码与回读之间都可能切换会话。只有仍基于原快照的结果才允许发布。
+    func syncWorkspace(_ path: String = "workspace", _ method: String = "GET", _ body: Data? = nil,
+                       revision: Int? = nil, selecting: String? = nil,
+                       verify: (LedgerWorkspace) throws -> Void = { _ in }) async throws {
+        let previous = snapshot
+        let expected = session
+        let version = previous?.version?.uuidString.lowercased()
+
+        func decode(_ data: Data, against base: WorkspaceSnapshot?) async throws -> WorkspaceSnapshot? {
+            let result = try? await WorkspaceSnapshot.decode(data, previous: base)
+            guard session == expected, previous === snapshot else { throw CancellationError() }
+            if method == "GET" { try Task.checkCancellation() }
+            return result
+        }
+
+        do {
+            let data = try await response(path, method, body, revision: revision, version: version ?? "full")
+            var next = try await decode(data, against: previous)
+            if next == nil, version != nil {
+                // 后续读取无法证明预算属于原复制批次，必须保留待核对请求。
+                if path == "workspace/budgets/copy" { throw LedgerHTTP.unavailable(method) }
+                let full = try await response("workspace", "GET", version: "full")
+                next = try await decode(full, against: nil)
+            }
+            guard let next else { throw Failure.invalidResponse }
+            try verify(next.value)
+            try apply(next, selecting: selecting)
+        } catch {
+            if method == "GET", previous != nil, previous === snapshot, expected == session,
+               !(error is CancellationError), !Task.isCancelled {
+                refreshFailed = true
+            }
+            throw error
+        }
+    }
+
+    func apply(_ next: WorkspaceSnapshot, selecting preferred: String? = nil) throws {
         guard let session else { throw CancellationError() }
-        workspace = value
+        let value = next.value
+        if next !== snapshot { snapshot = next }
+        lastSync = Date()
+        refreshFailed = false
+        initialCancelled = false
+
+        // 刷新也能确认先前超时的复制结果。之后删除整期预算再复制应使用新请求标识。
+        if !pendingCopies.isEmpty {
+            for budget in value.budgets {
+                pendingCopies[budget.bookId + "/" + budget.period] = nil
+            }
+        }
 
         // 当前账本被家人归档或删除时，回到主账本并清除已经失效的选择。
         let selection = preferred ?? session.selectedBookID
         if let selection, let book = value.book(preferred: selection) {
             let previous = session.selectedBookID ?? value.books.first(where: \.primary)?.id
-            if book.id != previous { selectBook(book.id) }
+            if book.id != previous {
+                selectBook(book.id)
+                if book.id != selection {
+                    let reason = value.books.contains { $0.id == selection } ? "已归档" : "已删除"
+                    bookNotice = "原账本" + reason + "，已切换到「" + book.name + "」"
+                }
+            }
         }
     }
 
@@ -335,10 +501,11 @@ final class Store: ObservableObject {
             error = "账本已不可用，请刷新后重试"
             return
         }
+        bookNotice = nil
         current.selectedBookID = id
         session = current
         do {
-            try save(current)
+            try saveCurrent(current)
         } catch {
             self.error = "已切换账本，但本机未能记住选择。下次打开请重新选择"
         }

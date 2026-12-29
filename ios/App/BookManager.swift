@@ -4,6 +4,8 @@ struct BookManager: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
     @State private var editing: LedgerBook?
+    @State private var showArchived = false
+    @AppStorage(LedgerPreferences.amountPrivacyKey) private var hidden = false
     let month: Date
 
     var body: some View {
@@ -12,8 +14,8 @@ struct BookManager: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("\(LedgerDate.monthTitle(month)) · 家庭共享")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    let records = Dictionary(grouping: store.allEntries, by: \.bookId)
+                        .foregroundStyle(LedgerStyle.secondary)
+                    let records = store.entriesByBook
                     ForEach(store.books.filter { !$0.archived }) { book in
                         card(book, entries: records[book.id] ?? [])
                     }
@@ -26,19 +28,36 @@ struct BookManager: View {
                     }
                     .ledgerPrimaryButton()
                     .accessibilityIdentifier("books.add")
-                    if store.books.contains(where: \.archived) {
-                        Text("已归档").font(.headline).padding(.top, 8)
-                        ForEach(store.books.filter(\.archived)) { book in
-                            card(book, entries: records[book.id] ?? [])
+                    Text("切换只影响本机。各账本分开统计收支和预算，共用资产账户。")
+                        .font(.footnote).lineSpacing(3)
+                        .foregroundStyle(LedgerStyle.secondary)
+                    let archived = store.books.filter(\.archived)
+                    if !archived.isEmpty {
+                        Button {
+                            showArchived.toggle()
+                        } label: {
+                            HStack {
+                                Label("已归档（\(archived.count)）", systemImage: "archivebox")
+                                Spacer()
+                                Image(systemName: showArchived ? "chevron.up" : "chevron.down")
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityValue(showArchived ? "已展开" : "已收起")
+                        .accessibilityIdentifier("books.archived")
+                        if showArchived {
+                            ForEach(archived) { book in
+                                card(book, entries: records[book.id] ?? [])
+                            }
                         }
                     }
-                    Text("切换只影响这台设备。各账本分别统计收支和预算，资产账户由全家共用。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
                 .padding(18)
             }
             .ledgerScene()
+            .safeAreaInset(edge: .top, spacing: 0) { SyncFailureNotice() }
             .refreshable { await store.refresh() }
             .navigationTitle("账本管理")
             .navigationBarTitleDisplayMode(.inline)
@@ -54,15 +73,15 @@ struct BookManager: View {
         }
     }
 
-    @ViewBuilder private func card(_ book: LedgerBook, entries: [Entry]) -> some View {
+    private func card(_ book: LedgerBook, entries: [Entry]) -> some View {
         let selected = store.currentBook?.id == book.id
         let summary = LedgerSummary(entries: entries, month: month)
-        let content = HStack(spacing: 8) {
+        return HStack(spacing: 8) {
             Button {
                 if book.archived {
                     editing = book
                 } else {
-                    store.selectBook(book.id)
+                    if !selected { store.selectBook(book.id) }
                     dismiss()
                 }
             } label: {
@@ -88,6 +107,7 @@ struct BookManager: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityHint(book.archived ? "打开编辑，可恢复此账本" : "")
             .accessibilityIdentifier("books.choose." + book.id)
             Button { editing = book } label: {
                 Image(systemName: "ellipsis")
@@ -96,18 +116,14 @@ struct BookManager: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .ledgerGlass(in: Circle())
+            .background(selected ? LedgerStyle.surface : LedgerStyle.sky, in: Circle())
             .accessibilityLabel("管理" + book.name)
             .accessibilityIdentifier("books.edit." + book.id)
         }
-        .padding(.vertical, 16)
-        .padding(.horizontal, 16)
+        .padding(16)
         .foregroundStyle(LedgerStyle.ink)
-        if selected {
-            content.ledgerHero()
-        } else {
-            content.ledgerPanel()
-        }
+        .background(selected ? LedgerStyle.sky : LedgerStyle.surface,
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     @ViewBuilder private func metrics(_ summary: LedgerSummary) -> some View {
@@ -117,8 +133,8 @@ struct BookManager: View {
 
     private func metric(_ title: String, _ cents: Decimal) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(LedgerMoney.display(cents))
+            Text(title).font(.caption).foregroundStyle(LedgerStyle.secondary)
+            Text(hidden ? "••••" : LedgerMoney.display(cents))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
@@ -126,7 +142,7 @@ struct BookManager: View {
     }
 }
 
-// 封面用暖色标记当前账本，管理入口单独保留为玻璃按钮。
+// 当前账本和编辑预览共用暖黄封面，勾选标志不依赖颜色。
 private struct BookCover: View {
     let symbol: String
     let selected: Bool
@@ -139,7 +155,7 @@ private struct BookCover: View {
             .foregroundStyle(selected ? LedgerStyle.forest : LedgerStyle.ink)
             .padding(.leading, 4)
             .frame(width: 52, height: 68)
-            .background(color.gradient, in: shape)
+            .background(color, in: shape)
             .overlay(alignment: .leading) {
                 Capsule()
                     .fill(.primary.opacity(0.12))
@@ -147,18 +163,58 @@ private struct BookCover: View {
                     .padding(.vertical, 7)
                     .padding(.leading, 7)
             }
-            .overlay { shape.strokeBorder(LedgerStyle.rim, lineWidth: 1) }
             .accessibilityHidden(true)
     }
 }
 
+// 封面只更新自动命名的草稿。即使手输名称恰好与模板相同，也不覆盖。
+struct BookDraft {
+    let original: LedgerBook
+    private(set) var name: String
+    private(set) var icon: String
+    private var namedByUser = false
+
+    init(_ book: LedgerBook) {
+        original = book
+        name = book.name
+        icon = book.icon
+    }
+
+    var changed: Bool { name.trimmed != original.name || icon != original.icon }
+
+    var value: LedgerBook {
+        var updated = original
+        updated.name = name.trimmed
+        updated.icon = icon
+        return updated
+    }
+
+    mutating func rename(_ text: String) {
+        name = text
+        namedByUser = !text.trimmed.isEmpty
+    }
+
+    mutating func chooseCover(_ symbol: String, title: String, books: [LedgerBook]) {
+        icon = symbol
+        guard original.revision == 0, !namedByUser else { return }
+        let taken = Set(books.map(\.name))
+        let base = title + "账本"
+        name = base
+        var number = 2
+        while taken.contains(name) {
+            name = base + " \(number)"
+            number += 1
+        }
+    }
+}
+
 private struct BookEditor: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
-    @State private var name: String
-    @State private var icon: String
+    @State private var draft: BookDraft
     @State private var action: BookAction?
-    let book: LedgerBook
+    private var book: LedgerBook { draft.original }
 
     private enum BookAction {
         case archive, delete
@@ -171,85 +227,72 @@ private struct BookEditor: View {
     ]
 
     init(book: LedgerBook) {
-        self.book = book
-        _name = State(initialValue: book.name)
-        _icon = State(initialValue: book.icon)
+        _draft = State(initialValue: BookDraft(book))
     }
 
     private var canDelete: Bool {
-        !store.allEntries.contains { $0.bookId == book.id }
+        store.entriesByBook[book.id, default: []].isEmpty
             && store.workspace?.budgets.contains { $0.bookId == book.id } == false
     }
 
-    private var nameTaken: Bool {
-        store.books.contains { $0.id != book.id && $0.name == name.trimmed }
-    }
-
     var body: some View {
+        let name = draft.name.trimmed
+        let duplicate = store.books.first { $0.id != book.id && $0.name == name }
+        let latest = store.books.first { $0.id == book.id }
+        let stale = book.revision > 0 && book != latest
         NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 14) {
-                        BookCover(symbol: icon, selected: true)
-                        TextField("账本名称", text: $name).accessibilityIdentifier("books.name")
-                            .font(.headline)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if stale {
+                        changedElsewhere(latest)
                     }
-                    .padding(.vertical, 4)
-                } footer: {
-                    if nameTaken { Text("已有同名账本，请换一个名称。") }
-                    else if !name.trimmed.isEmpty && !name.trimmed.validName { Text("名称不超过 32 个字符。") }
-                    else if book.primary { Text("主账本可以更名，不能归档或删除。") }
-                }
-                .listRowBackground(LedgerRowBackground())
-                Section("选择封面") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 62))], spacing: 16) {
-                        ForEach(Self.templates, id: \.1) { title, symbol in
-                            Button {
-                                icon = symbol
-                                if book.revision == 0 && (name.trimmed.isEmpty || Self.templates.contains(where: { $0.0 + "账本" == name })) {
-                                    name = title + "账本"
-                                }
-                            } label: {
-                                VStack(spacing: 5) {
-                                    Image(systemName: symbol)
-                                        .font(.title3)
-                                        .frame(width: 46, height: 46)
-                                        .foregroundStyle(icon == symbol ? LedgerStyle.forest : LedgerStyle.accent)
-                                        .background(icon == symbol ? LedgerStyle.honey : LedgerStyle.accent.opacity(0.09),
-                                                    in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                                    Text(title).font(.footnote).foregroundStyle(LedgerStyle.ink)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(icon == symbol ? .isSelected : [])
-                            .accessibilityIdentifier("books.icon." + title)
+                    HStack(spacing: 14) {
+                        BookCover(symbol: draft.icon, selected: true)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("账本名称").font(.subheadline).foregroundStyle(LedgerStyle.secondary)
+                            TextField(book.revision == 0 ? "输入名称或选择下方封面" : "输入账本名称",
+                                      text: Binding(get: { draft.name }, set: { draft.rename($0) }))
+                                .font(.headline)
+                                .submitLabel(.done)
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("books.name")
                         }
                     }
-                    .padding(.vertical, 8)
+                    .padding(16)
+                    .ledgerPanel()
+                    if let duplicate {
+                        Text(duplicate.archived ? "同名账本已归档，可从「已归档」恢复，或换一个名称。" : "已有同名账本，请换一个名称。")
+                            .font(.footnote).foregroundStyle(.red)
+                    } else if !name.isEmpty && !name.validName {
+                        Text("名称最多 32 个字符。").font(.footnote).foregroundStyle(.red)
+                    } else if book.primary {
+                        Text("主账本可以更名，不能归档或删除。").font(.footnote).foregroundStyle(LedgerStyle.secondary)
+                    }
+                    covers
+                    if book.revision > 0 && !stale {
+                        if draft.changed {
+                            Button("还原本次修改", systemImage: "arrow.uturn.backward") {
+                                draft = BookDraft(book)
+                            }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("books.reset")
+                        } else if !book.primary {
+                            management
+                        }
+                    }
                 }
-                .listRowBackground(LedgerRowBackground())
-                if book.revision > 0 && !book.primary {
-                    management.listRowBackground(LedgerRowBackground())
-                }
+                .foregroundStyle(LedgerStyle.ink)
+                .padding(18)
             }
-            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .ledgerScene()
             .navigationBarTitleDisplayMode(.inline)
             .navigationTitle(book.revision == 0 ? "新建账本" : "编辑账本")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        var updated = book
-                        updated.name = name.trimmed
-                        updated.icon = icon
-                        save(updated)
-                    }
-                    .disabled(!name.trimmed.validName || nameTaken)
-                    .accessibilityIdentifier("books.save")
-                }
+            .editorActions("books", busy: store.busy, dismiss: dismiss,
+                           canSave: draft.changed && name.validName && duplicate == nil && !stale, changed: draft.changed) {
+                save(draft.value)
             }
-            .confirmationDialog(action == .delete ? "删除后不可恢复，全家都将无法访问此账本。" : "归档后全家都无法继续在此记账。历史流水和账户余额保留。",
+            .confirmationDialog(action == .delete ? "永久删除「\(book.name)」？全家都将无法再使用这个账本。" : "归档「\(book.name)」？全家将暂停在这里记账，历史流水和余额保留，可随时恢复。",
                                 isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } }),
                                 titleVisibility: .visible, presenting: action) { pending in
                 switch pending {
@@ -257,32 +300,94 @@ private struct BookEditor: View {
                     Button("确认归档", role: .destructive) { toggleArchive() }
                 case .delete:
                     Button("确认删除账本", role: .destructive) {
-                        Task {
-                            await store.run {
-                                try await store.deleteBook(book)
-                                dismiss()
-                            }
-                        }
+                        save(book, deleting: true)
                     }
                 }
             }
-            .disabled(store.busy)
-            .interactiveDismissDisabled(store.busy)
+        }
+    }
+
+    @ViewBuilder private func changedElsewhere(_ latest: LedgerBook?) -> some View {
+        if let latest {
+            Text("家人已修改这个账本，最新名称为「\(latest.name)」。")
+            Button("使用新版", systemImage: "arrow.clockwise") { draft = BookDraft(latest) }
+                .accessibilityHint("只替换当前草稿，不会修改家人的账本")
+                .accessibilityIdentifier("books.reload")
+        } else {
+            Text("家人已删除这个账本，无法再保存。")
+        }
+    }
+
+    private var covers: some View {
+        let columns = Array(repeating: GridItem(.flexible()), count: typeSize.isAccessibilitySize ? 2 : 4)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("选择封面").font(.headline).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: columns, spacing: 16) {
+                ForEach(Self.templates, id: \.1) { title, symbol in
+                    let selected = draft.icon == symbol
+                    Button {
+                        draft.chooseCover(symbol, title: title, books: store.books)
+                    } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: symbol)
+                                .font(.title3)
+                                .frame(width: 44, height: 44)
+                                .foregroundStyle(selected ? LedgerStyle.forest : LedgerStyle.accent)
+                                .background(selected ? LedgerStyle.honey : LedgerStyle.sky,
+                                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(alignment: .bottomTrailing) {
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.caption.bold())
+                                            .symbolRenderingMode(.palette)
+                                            .foregroundStyle(.white, LedgerStyle.action)
+                                            .background(.white, in: Circle())
+                                            .offset(x: 2, y: 1)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                            Text(title).font(.footnote.weight(selected ? .semibold : .regular))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("books.icon." + title)
+                }
+            }
+            .sensoryFeedback(.selection, trigger: draft.icon)
+            .padding(16)
+            .ledgerPanel()
         }
     }
 
     private var management: some View {
-        Section {
-            if book.archived {
-                Button("恢复账本") { toggleArchive() }.accessibilityIdentifier("books.restore")
-            } else {
-                Button("归档账本") { action = .archive }.accessibilityIdentifier("books.archive")
-            }
-            Button("删除账本", role: .destructive) { action = .delete }
-                .disabled(!canDelete)
+        let row = typeSize.ledgerRow(spacing: 12)
+        let unused = canDelete
+        return VStack(alignment: .leading, spacing: 8) {
+            row {
+                Button {
+                    if book.archived { toggleArchive() }
+                    else { action = .archive }
+                } label: {
+                    Label(book.archived ? "恢复账本" : "归档账本", systemImage: "archivebox")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .accessibilityIdentifier(book.archived ? "books.restore" : "books.archive")
+                Button(role: .destructive) { action = .delete } label: {
+                    Label("删除账本", systemImage: "trash")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .disabled(!unused)
                 .accessibilityIdentifier("books.delete")
-        } footer: {
-            if !canDelete { Text("仍有关联流水或预算，只能归档。") }
+            }
+            .font(.subheadline.weight(.medium))
+            .ledgerPanel()
+            if !unused {
+                Text("仍有关联流水或预算，暂时无法删除。")
+                    .font(.footnote).foregroundStyle(LedgerStyle.secondary)
+            }
         }
     }
 
@@ -292,11 +397,10 @@ private struct BookEditor: View {
         save(updated)
     }
 
-    private func save(_ value: LedgerBook) {
+    private func save(_ value: LedgerBook, deleting: Bool = false) {
         Task {
-            await store.run {
-                try await store.saveBook(value)
-                dismiss()
+            await store.runSaving {
+                if try await store.saveBook(value, deleting: deleting) { dismiss() }
             }
         }
     }

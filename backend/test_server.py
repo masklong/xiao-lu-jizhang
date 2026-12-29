@@ -29,12 +29,14 @@ class LedgerHTTPTestCase(unittest.TestCase):
         self.item = dict(id=str(uuid4()).upper(), amount=2180, kind="expense",
                          category="餐饮", date="2026-02-28", note="早餐")
 
-    def call(self, method, path, body=None, token="", expect=200, revision=None):
+    def call(self, method, path, body=None, token="", expect=200, revision=None, base=None):
         client = HTTPConnection(*self.app.server_address, timeout=5)
         try:
             headers = {"Authorization": "Bearer " + token}
             if revision is not None:
                 headers["If-Match"] = f'"{revision}"'
+            if base is not None:
+                headers["X-Workspace-Version"] = base
             client.request(method, "/api/" + path, json.dumps(body), headers)
             response = client.getresponse()
             data = json.loads(response.read())
@@ -48,6 +50,22 @@ class LedgerHTTPTestCase(unittest.TestCase):
 
 
 class LedgerTest(LedgerHTTPTestCase):
+    def test_setup_reports_only_key_requirement(self):
+        self.assertEqual(self.call("GET", "setup"), {"requiresCreateKey": False})
+        self.app.create_key = secrets.token_hex(16)
+        self.assertEqual(self.call("GET", "setup"), {"requiresCreateKey": True})
+        self.call("POST", "create", {"name": "甲"}, expect=403)
+
+    def test_owner_cannot_delete_newer_ledger_than_confirmed(self):
+        token = self.call("POST", "create", {"name": "甲"})["token"]
+        version = self.call("GET", "workspace", token=token, base="full")["version"]
+        self.call("POST", "entries", self.item, token)
+        self.call("DELETE", "me", token=token, base=version, expect=412)
+        current = self.call("GET", "workspace", token=token, base="full")
+        self.assertEqual([row["id"] for row in current["entries"]], [self.item["id"]])
+        self.assertEqual(self.call("DELETE", "me", token=token, base=current["version"]), {})
+        self.call("GET", "workspace", token=token, expect=401)
+
     def test_family(self):
         a = self.call("POST", "create", {"name": "甲"})
         b = self.call("POST", "join", {"name": "乙", "code": a["code"]})["token"]
@@ -226,7 +244,7 @@ class LedgerTest(LedgerHTTPTestCase):
         ledger.initialize(db_path)
         ledger.initialize(db_path)
         with closing(sqlite3.connect(db_path)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
         self.app.path = db_path
         info = self.call("GET", "family", token=token)
         self.assertTrue(info["owner"])

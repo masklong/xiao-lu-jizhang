@@ -19,6 +19,42 @@ struct BudgetUsage: Identifiable {
     }
 }
 
+// 预览、限额核对和复制回执使用同一份分组，总预算始终独立于分类。
+struct BudgetLimits {
+    let period: String
+    let total: LedgerBudget?
+    let categories: [LedgerBudget]
+
+    init(_ budgets: [LedgerBudget], bookID: String, period: String) {
+        let rows = budgets.filter { $0.bookId == bookID && $0.period == period }
+        self.period = period
+        total = rows.first { $0.category.isEmpty }
+        categories = rows.filter { !$0.category.isEmpty }
+    }
+
+    var isEmpty: Bool { total == nil && categories.isEmpty }
+    var amounts: [String: Int] {
+        var result = Dictionary(uniqueKeysWithValues: categories.map { ($0.category, $0.amount) })
+        result[""] = total?.amount
+        return result
+    }
+
+    var categorySum: Decimal { categories.reduce(0) { $0 + Decimal($1.amount) } }
+
+    var excess: Decimal? {
+        guard let total else { return nil }
+        let difference = categorySum - Decimal(total.amount)
+        return difference > 0 ? difference : nil
+    }
+
+    var copyMessage: String? {
+        guard !isEmpty else { return nil }
+        if categories.isEmpty { return "已复制总预算" }
+        let count = "\(categories.count) 个分类"
+        return total == nil ? "已复制 \(count)" : "已复制总预算和 \(count)"
+    }
+}
+
 struct BudgetSummary {
     let period: ReportPeriod
     let bookID: String
@@ -26,40 +62,45 @@ struct BudgetSummary {
     let total: BudgetUsage?
     let categories: [BudgetUsage]
     let remainingDays: Int
-    let previousKey: String?
+    let limits: BudgetLimits
+    let previous: BudgetLimits?
     let availableCategories: [String]
 
-    var categoryLimits: Decimal { categories.reduce(0) { $0 + $1.limit } }
+    var previousKey: String? { previous?.period }
+    var categoryLimits: Decimal { limits.categorySum }
 
     init(entries: [Entry], budgets: [LedgerBudget], bookID: String, period: ReportPeriod, today: Date = Date()) {
         self.bookID = bookID
         self.period = period
         remainingDays = period.remainingDays(on: today)
 
-        // 月、年预算彼此独立。总支出包括未设分类预算的消费，不将分类限额叠加到总预算。
-        let currentEntries = entries.filter { $0.bookId == bookID && $0.expense }
-        let amounts = period.filter(currentEntries, expense: true).reduce(into: [String: Decimal]()) { result, item in
-            result[item.category, default: 0] += Decimal(item.amount)
+        // 可选分类保留本账本历史支出分类，金额只统计本期，包括未设分类预算的消费。
+        var names = Set<String>()
+        var amounts = [String: Decimal]()
+        for item in entries where item.bookId == bookID && item.expense {
+            names.insert(item.category)
+            if period.contains(item.date) {
+                amounts[item.category, default: 0] += Decimal(item.amount)
+            }
         }
         let sum = amounts.values.reduce(Decimal.zero, +)
         spent = sum
-        let bookBudgets = budgets.filter { $0.bookId == bookID }
-        let current = bookBudgets.filter { $0.period == period.key }
-        total = current.first(where: { $0.category.isEmpty }).map { BudgetUsage(budget: $0, spent: sum) }
-        categories = current.filter { !$0.category.isEmpty }
+        limits = BudgetLimits(budgets, bookID: bookID, period: period.key)
+        total = limits.total.map { BudgetUsage(budget: $0, spent: sum) }
+        categories = limits.categories
             .map { BudgetUsage(budget: $0, spent: amounts[$0.category] ?? 0) }
             .sorted { $0.ratio == $1.ratio ? $0.budget.category < $1.budget.category : $0.ratio > $1.ratio }
 
-        let used = Set(current.map(\.category))
-        let custom = Set(currentEntries.map(\.category)).subtracting(LedgerCategory.expenses)
+        let used = Set(limits.categories.map(\.category))
+        let custom = names.subtracting(LedgerCategory.expenses)
         availableCategories = (LedgerCategory.expenses + custom.sorted()).filter { !used.contains($0) }
 
         // 只对整期空白且上期有预算的情形开放复制，服务端再原子校验一次。
-        if current.isEmpty, let date = period.shifted(-1), let previous = ReportPeriod(period.unit, containing: date),
-           bookBudgets.contains(where: { $0.period == previous.key }) {
-            previousKey = previous.key
+        if limits.isEmpty, let date = period.shifted(-1), let prior = ReportPeriod(period.unit, containing: date) {
+            let source = BudgetLimits(budgets, bookID: bookID, period: prior.key)
+            previous = source.isEmpty ? nil : source
         } else {
-            previousKey = nil
+            previous = nil
         }
     }
 }

@@ -47,6 +47,8 @@ enum LedgerHTTP {
             if path == "workspace/movements" { return Failure("账户余额已变动或记录已存在，请刷新后重新核对") }
             if path == "workspace/entries" { return Failure("这笔记录已存在，请先刷新账本核对") }
             return Failure("记录已被家人修改，请关闭编辑页并刷新后重试")
+        case 412:
+            return Failure("账本已有变化，本次未删除。请重新查看注销范围。")
         case 429:
             return Failure("操作频繁，请稍后再试")
         case 422:

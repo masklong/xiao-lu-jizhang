@@ -1,118 +1,146 @@
 import SwiftUI
 
-// 新记录在打开草稿时分配标识，同一编辑过程中的重试复用该标识。
-struct EntryDraft: Identifiable {
-    let id = UUID()
-    let entry: Entry?
-    let date: Date
-    let bookId: String
-}
-
 struct EntryEditor: View {
-    private enum Field {
-        case amount, note
-    }
-
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @AppStorage(LedgerPreferences.amountPrivacyKey) private var hidden = false
     @Namespace private var kindSelection
-    @FocusState private var focus: Field?
-    @State private var expense: Bool
-    @State private var amount: String
-    @State private var category: String
-    @State private var note: String
-    @State private var date: Date
-    @State private var bookId: String
-    @State private var accountId: String?
+    @FocusState private var focus: EditorField?
+    @State private var draft: EntryDraft
+    @State private var form: EntryForm
     @State private var confirmingDeletion = false
+    @State private var finished = false
+    @State private var pending: EntrySubmission?
+    @State private var retired = false
+    @State private var verifying = false
+    @State private var checkingDifference = false
+    @State private var feedback: String?
 
-    let draft: EntryDraft
-    let onSave: (Date) -> Void
+    let onRemoved: () -> Void
+    let onSave: (Date, Entry) -> Void
 
-    init(draft: EntryDraft, onSave: @escaping (Date) -> Void) {
-        self.draft = draft
+    init(draft: EntryDraft, onRemoved: @escaping () -> Void, onSave: @escaping (Date, Entry) -> Void) {
+        self.onRemoved = onRemoved
+        _draft = State(initialValue: draft)
+        _form = State(initialValue: EntryForm(draft))
         self.onSave = onSave
-        let item = draft.entry
-        _expense = State(initialValue: item?.expense ?? true)
-        _amount = State(initialValue: item.map { LedgerMoney.input($0.amount) } ?? "")
-        _category = State(initialValue: item?.category ?? LedgerCategory.expenses[0])
-        _note = State(initialValue: item?.note ?? "")
-        _date = State(initialValue: draft.date)
-        _bookId = State(initialValue: draft.bookId)
-        _accountId = State(initialValue: item?.accountId)
+    }
+
+    private var title: String {
+        if draft.template != nil { return "再记一笔" }
+        return draft.entry == nil ? "记一笔" : "编辑记录"
     }
 
     private var categories: [String] {
-        let defaults = expense ? LedgerCategory.expenses : LedgerCategory.income
-        if let entry = draft.entry, entry.expense == expense, !defaults.contains(entry.category) {
+        let defaults = form.expense ? LedgerCategory.expenses : LedgerCategory.income
+        if let entry = draft.entry ?? draft.template, entry.expense == form.expense, !defaults.contains(entry.category) {
             return defaults + [entry.category]
         }
         return defaults
     }
 
-    private var noteTooLong: Bool {
-        note.trimmed.unicodeScalars.count > Entry.maxNoteLength
+    private var latest: Entry? { store.snapshot?.entriesByID[draft.recordID] }
+    private var removed: Bool { !finished && draft.entry != nil && store.snapshot != nil && latest == nil }
+    private var conflicted: Bool {
+        guard !finished, let latest else { return false }
+        return latest.revision != draft.entry?.revision
     }
 
     var body: some View {
+        let invalidLink = store.workspace.flatMap { form.invalidLink(original: draft.entry, in: $0) }
+        let blocked = finished || removed || retired || pending != nil || conflicted
+        let changed = form.hasChanges(from: draft)
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    LedgerGlassGroup(spacing: 0) {
-                        HStack(spacing: 4) {
-                            kindButton(true)
-                            kindButton(false)
-                        }
-                        .animation(reducedMotion ? nil : .smooth(duration: 0.26), value: expense)
+            Group {
+                if removed {
+                    VStack(spacing: 12) {
+                        LedgerEmptyState(symbol: "trash", title: "这笔记录已移除",
+                                         message: "家人已删除这笔流水，账本已同步。")
+                        Button("返回列表") { onRemoved(); dismiss() }.ledgerPrimaryButton()
+                            .accessibilityIdentifier("editor.removed.back")
                     }
-                    .padding(3)
-                    .background(LedgerStyle.ink.opacity(0.06), in: Capsule())
-                    amountField
-                    categoryGrid
-                        .padding(.vertical, 14)
-                        .padding(.horizontal, 8)
-                        .ledgerPanel()
-                    metadata
-                    if let entry = draft.entry {
-                        deleteButton(entry)
+                    .padding(24)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(spacing: 14) {
+                                inputPanel
+                                metadata.id("links")
+                                if let entry = draft.entry, !blocked, !changed { deleteButton(entry) }
+                            }
+                            .disabled(pending != nil)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                        }
+                        .scrollDismissesKeyboard(.interactively)
+                        .safeAreaInset(edge: .top, spacing: 0) { status(invalidLink, proxy: proxy) }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
             }
-            .scrollDismissesKeyboard(.interactively)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ledgerScene()
-            .navigationTitle(draft.entry == nil ? "记一笔" : "编辑记录")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .disabled(store.busy)
-                        .accessibilityIdentifier("editor.cancel")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { save() }
-                        .disabled(store.busy || LedgerMoney.cents(amount) == nil || noteTooLong)
-                        .accessibilityIdentifier("editor.save")
+                if draft.entry != nil, !blocked, changed {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button("还原本次修改", systemImage: "arrow.uturn.backward") {
+                                form = EntryForm(draft)
+                                feedback = nil
+                                focus = nil
+                            }
+                        } label: { Label("更多操作", systemImage: "ellipsis") }
+                        .accessibilityIdentifier("editor.more")
+                    }
                 }
             }
-            .disabled(store.busy)
-            .interactiveDismissDisabled(store.busy)
+            .editorActions("editor", busy: store.busy, dismiss: dismiss,
+                           canSave: changed && !blocked && invalidLink == nil && form.record(for: draft) != nil,
+                           changed: !removed && (changed || pending != nil), unconfirmed: pending?.rejected == false,
+                           offersSave: !removed, save: save)
             .onAppear { if draft.entry == nil { focus = .amount } }
+            .sheet(isPresented: $checkingDifference) {
+                if let latest, let workspace = store.workspace {
+                    EntryComparison(form: form, latest: latest, workspace: workspace) {
+                        useLatest(latest)
+                    }
+                } else {
+                    Button("记录已移除，返回列表") { checkingDifference = false }
+                }
+            }
         }
         .tint(LedgerStyle.accent)
     }
 
-    private func kindButton(_ isExpense: Bool) -> some View {
-        let selected = expense == isExpense
-        return Button {
-            if !selected {
-                expense = isExpense
-                category = categories[0]
+    private var inputPanel: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 4) {
+                kindButton(true)
+                kindButton(false)
             }
-        } label: {
+            .padding(3)
+            .background(LedgerStyle.paper, in: Capsule())
+            .animation(reducedMotion ? nil : .snappy(duration: 0.24), value: form.expense)
+            VStack(alignment: .leading, spacing: 6) {
+                EditorAmountField(editor: .entry, text: $form.amount, focus: $focus)
+                if let error = LedgerMoney.inputError(form.amount) {
+                    Text(error).font(.caption).foregroundStyle(.red).accessibilityIdentifier("editor.amountError")
+                }
+            }
+            .padding(.vertical, 4)
+            EditorCategoryGrid(editor: .entry, choices: categories, selection: $form.category)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 18)
+        .ledgerPanel(radius: 24)
+    }
+
+    private func kindButton(_ isExpense: Bool) -> some View {
+        let selected = form.expense == isExpense
+        return Button { form.expense = isExpense } label: {
             Text(isExpense ? "支出" : "收入")
                 .font(.headline.weight(selected ? .bold : .medium))
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -124,102 +152,104 @@ struct EntryEditor: View {
         .accessibilityIdentifier(isExpense ? "editor.expense" : "editor.income")
     }
 
-    private var amountField: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("¥").foregroundStyle(LedgerStyle.accent)
-                TextField("0.00", text: $amount)
-                    .keyboardType(.decimalPad)
-                    .focused($focus, equals: .amount)
-                    .accessibilityLabel("金额（元）")
-                    .accessibilityIdentifier("editor.amount")
-                if focus == .amount { hideKeyboard }
-            }
-            .font(.system(.largeTitle, design: .rounded, weight: .bold))
-            .foregroundStyle(LedgerStyle.ink)
-            .minimumScaleFactor(0.55)
-            if !amount.isEmpty && LedgerMoney.cents(amount) == nil {
-                Text("请输入大于零的金额，整数最多 10 位，小数最多 2 位")
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-        }
-        .padding(18)
-        .ledgerHero()
-    }
-
-    private var hideKeyboard: some View {
-        Button {
-            focus = nil
-        } label: {
-            Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
-                .labelStyle(.iconOnly)
-                .font(.body)
-                .foregroundStyle(LedgerStyle.accent)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .ledgerGlass(in: Circle())
-    }
-
-    private var categoryGrid: some View {
-        let count = typeSize.isAccessibilitySize ? 2 : 4
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: count), spacing: 14) {
-            ForEach(categories, id: \.self) { name in
-                let selected = category == name
-                Button {
-                    category = name
-                } label: {
-                    VStack(spacing: 5) {
-                        CategoryIcon(category: name, selected: selected)
-                        Text(name)
-                            .font(.subheadline.weight(selected ? .bold : .regular))
-                            .foregroundStyle(selected ? LedgerStyle.accent : LedgerStyle.ink)
+    // 仅在日期、关联或服务器结果需要用户处理时占用额外空间。
+    @ViewBuilder private func status(_ invalidLink: String?, proxy: ScrollViewProxy) -> some View {
+        if verifying {
+            ProgressView("正在核对账本…").font(.subheadline)
+        } else if let pending {
+            hint(pending.rejected ? "账本有变化，需读取最新记录" : "上次操作的结果还未确认",
+                 action: "核对这笔", id: "verify") {
+                Task {
+                    await store.run {
+                        verifying = true
+                        defer { verifying = false }
+                        resolve(try await pending.check(in: store), request: pending)
                     }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("category.\(name)")
+            }
+        } else if retired {
+            hint("原记录已不可用。已保留输入，可另建草稿。", action: "另建草稿", id: "newDraft") {
+                // 旧标识已被封存，仅在明确选择另建时换标识，不自动提交。
+                draft = EntryDraft(entry: nil, date: form.date, bookId: form.bookId, newExpense: form.expense)
+                retired = false
+                feedback = nil
+            }
+        } else if conflicted {
+            hint("家人已修改这笔记录", action: "对比修改", id: "compare") {
+                focus = nil
+                checkingDifference = true
+            }
+        } else if let invalidLink {
+            hint(invalidLink, action: "查看关联", id: "reviewLink") {
+                focus = nil
+                withAnimation(reducedMotion ? nil : .smooth(duration: 0.2)) { proxy.scrollTo("links", anchor: .top) }
+            }
+        } else if let feedback {
+            hint(feedback, action: "知道了", id: "checked") { self.feedback = nil }
+        } else if let template = draft.template, form.amount.isEmpty {
+            let account = store.accounts.first { $0.id == template.accountId && $0.id == form.accountId }
+            let target = account.map { "，账户「" + $0.name + "」" } ?? ""
+            let note = template.note.isEmpty ? "" : "和备注"
+            Text("已带入分类" + note + target + "，请填写本次金额。")
+                .font(.footnote).foregroundStyle(LedgerStyle.secondary)
+        } else if LedgerDate.key(form.date) > LedgerDate.key(Date()) {
+            hint("将记入未来日期 " + LedgerDate.key(form.date), action: "改为今天", id: "today") {
+                form.date = Date()
             }
         }
     }
 
-    // 新流水不默认扣减任何账户。编辑旧流水时保留已归档的原账户。
+    private func hint(_ message: String, action: String, id: String, perform: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Text(message).font(.subheadline).foregroundStyle(LedgerStyle.ink)
+            Spacer(minLength: 0)
+            Button(action, action: perform)
+                .font(.subheadline.bold()).frame(minHeight: 44)
+                .accessibilityIdentifier("editor." + id)
+        }
+        .padding(.horizontal, 16)
+        .background(LedgerStyle.sky, in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 18)
+        .background(LedgerStyle.paper)
+    }
+
     @ViewBuilder private var associations: some View {
-        if store.accounts.contains(where: { !$0.archived || $0.id == draft.entry?.accountId }) {
+        let accounts = store.accounts.filter { !$0.archived || $0.id == draft.entry?.accountId }
+        let selected = store.accounts.first { $0.id == form.accountId }
+        if !accounts.isEmpty || form.accountId != nil {
             Menu {
-                Button("不关联账户") { accountId = nil }
-                ForEach(store.accounts.filter { !$0.archived || $0.id == draft.entry?.accountId }) { account in
-                    Button {
-                        accountId = account.id
-                    } label: {
-                        Label(account.name + (account.archived ? "（已归档）" : ""), systemImage: AssetKind.symbol(account.kind))
+                Button("不关联账户") { form.accountId = nil }
+                ForEach(accounts) { account in
+                    Button { form.accountId = account.id } label: {
+                        Label(account.displayName, systemImage: AssetKind.appearance(account.kind).symbol)
                     }
                     .accessibilityIdentifier("editor.account." + account.id)
                 }
             } label: {
                 selectionRow(title: "账户", icon: "creditcard",
-                             value: store.accounts.first { $0.id == accountId }?.name ?? "不关联账户")
+                             value: selected?.displayName ?? (form.accountId == nil ? "不关联账户" : "账户已移除"))
             }
             .accessibilityIdentifier("editor.account")
-            Divider()
+            if let selected, selected.archived, selected.id == draft.entry?.accountId {
+                Text("已归档账户可保留这笔历史关联，新流水不能再使用。")
+                    .font(.footnote).foregroundStyle(LedgerStyle.secondary)
+            }
         }
-        if store.books.filter({ !$0.archived }).count > 1 {
+        let books = store.books.filter { !$0.archived }
+        if books.count > 1 || books.first?.id != form.bookId {
             Menu {
-                ForEach(store.books.filter { !$0.archived }) { book in
-                    Button {
-                        bookId = book.id
-                    } label: { Label(book.name, systemImage: book.icon) }
+                ForEach(books) { book in
+                    Button { form.bookId = book.id } label: { Label(book.name, systemImage: book.icon) }
                 }
             } label: {
+                let book = store.books.first { $0.id == form.bookId }
                 selectionRow(title: "账本", icon: "books.vertical",
-                             value: store.books.first { $0.id == bookId }?.name ?? "请选择账本")
+                             value: book.map { $0.name + ($0.archived ? "（已归档）" : "") } ?? "请选择账本")
             }
             .accessibilityIdentifier("editor.book")
-            Divider()
+        }
+        if let original = draft.entry, let impact = form.impact(comparedTo: original) {
+            Text(impact).font(.footnote).foregroundStyle(LedgerStyle.secondary).accessibilityIdentifier("editor.impact")
         }
     }
 
@@ -227,75 +257,150 @@ struct EntryEditor: View {
         HStack {
             Label(title, systemImage: icon).foregroundStyle(LedgerStyle.ink)
             Spacer()
-            Text(value).lineLimit(1)
+            Text(value).lineLimit(2)
             Image(systemName: "chevron.up.chevron.down").font(.caption)
         }
-        .frame(minHeight: 36)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
     }
 
     private var metadata: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
             associations
-            DatePicker(selection: $date, displayedComponents: .date) {
+            DatePicker(selection: $form.date, displayedComponents: .date) {
                 Label("日期", systemImage: "calendar")
             }
             .environment(\.calendar, Calendar(identifier: .gregorian))
+            .frame(minHeight: 44)
             .accessibilityIdentifier("editor.date")
-            Divider()
             HStack {
                 Image(systemName: "pencil.line").foregroundStyle(LedgerStyle.accent)
-                TextField("备注（选填）", text: $note, axis: .vertical)
+                TextField("备注（选填）", text: $form.note, axis: .vertical)
                     .lineLimit(1...5)
                     .focused($focus, equals: .note)
                     .accessibilityIdentifier("editor.note")
-                if focus == .note { hideKeyboard }
+                if focus == .note { HideKeyboardButton(focus: $focus) }
             }
-            .frame(minHeight: 36)
-            if noteTooLong {
-                Text("备注超过 \(Entry.maxNoteLength) 字，请精简后再保存")
-                    .font(.caption)
-                    .foregroundStyle(.red)
+            .frame(minHeight: 44)
+            if form.noteTooLong || focus == .note {
+                let count = form.note.trimmed.unicodeScalars.count
+                Text(form.noteTooLong ? "备注过长，请删减 \(count - Entry.maxNoteLength) 字" : "\(count) / \(Entry.maxNoteLength)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(form.noteTooLong ? .red : LedgerStyle.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
         .ledgerPanel()
     }
 
     private func deleteButton(_ entry: Entry) -> some View {
-        Button(role: .destructive) {
-            confirmingDeletion = true
-        } label: {
+        Button(role: .destructive) { confirmingDeletion = true } label: {
             Label("删除记录", systemImage: "trash")
-                .font(.body.weight(.medium))
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Capsule())
+                .contentShape(Rectangle())
         }
         .accessibilityIdentifier("editor.delete")
-        .confirmationDialog("删除后，全家都将看不到这笔记录",
+        .confirmationDialog(entry.deletionMessage(accounts: store.accounts, hidden: hidden),
                             isPresented: $confirmingDeletion, titleVisibility: .visible) {
             Button("确认删除", role: .destructive) {
-                Task {
-                    await store.run {
-                        try await store.change(entry, method: "DELETE")
-                        dismiss()
-                    }
-                }
+                submit(EntrySubmission(item: entry, deleting: true))
             }
         }
     }
 
     private func save() {
-        guard let cents = LedgerMoney.cents(amount), !noteTooLong else { return }
-        let item = Entry(id: draft.entry?.id ?? draft.id.uuidString.lowercased(), amount: cents,
-                         kind: expense ? "expense" : "income", category: category,
-                         date: LedgerDate.key(date), note: note.trimmed, author: nil,
-                         revision: draft.entry?.revision, bookId: bookId, accountId: accountId)
+        guard !retired, form.hasChanges(from: draft), let item = form.record(for: draft), let workspace = store.workspace,
+              form.invalidLink(original: draft.entry, in: workspace) == nil, pending == nil, !conflicted, !removed else { return }
+        submit(EntrySubmission(item: item, deleting: false))
+    }
+
+    private func submit(_ request: EntrySubmission) {
         Task {
-            await store.run {
-                try await store.change(item, method: draft.entry == nil ? "POST" : "PUT")
-                onSave(date)
-                dismiss()
+            await store.runSaving {
+                defer { verifying = false }
+                let result = try await request.submit(in: store) {
+                    focus = nil
+                    verifying = true
+                }
+                resolve(result, request: request)
+            }
+        }
+    }
+
+    private func resolve(_ result: EntrySubmission.Outcome, request: EntrySubmission) {
+        pending = nil
+        switch result {
+        case .confirmed:
+            if !request.deleting, let bookID = request.item.bookId, store.currentBook?.id != bookID,
+               store.books.contains(where: { $0.id == bookID && !$0.archived }) {
+                store.selectBook(bookID)
+            }
+            finish(request)
+        case .pending(let submission):
+            pending = submission
+        case .retired:
+            retired = true
+        case .missing:
+            feedback = "未找到这笔记录，草稿已保留。"
+        case .unchanged:
+            feedback = "账本仍是原记录，请核对草稿。"
+        case .conflict:
+            checkingDifference = true
+        }
+    }
+
+    private func finish(_ request: EntrySubmission) {
+        // 自己的提交也会更新快照，收起动画期间不把它误判成家人修改。
+        finished = true
+        if request.deleting {
+            store.bookNotice = "已删除这笔记录"
+        } else {
+            onSave(form.date, request.item)
+        }
+        dismiss()
+    }
+
+    private func useLatest(_ item: Entry) {
+        guard latest == item, let date = LedgerDate.date(item.date), let bookId = item.bookId else { return }
+        draft = EntryDraft(entry: item, date: date, bookId: bookId)
+        form = EntryForm(draft)
+        feedback = nil
+        checkingDifference = false
+    }
+}
+
+private struct EntryComparison: View {
+    @Environment(\.dismiss) private var dismiss
+    let form: EntryForm
+    let latest: Entry
+    let workspace: LedgerWorkspace
+    let useLatest: () -> Void
+
+    var body: some View {
+        let differences = EntryChange.differences(form: form, latest: latest, workspace: workspace)
+        NavigationStack {
+            List {
+                if differences.isEmpty {
+                    Text("填写内容一致，账本版本已更新。")
+                }
+                ForEach(differences) { change in
+                    Section(change.id) {
+                        LabeledContent("我的草稿", value: change.local.isEmpty ? "未填写" : change.local)
+                        LabeledContent("账本最新", value: change.latest.isEmpty ? "未填写" : change.latest)
+                            .foregroundStyle(LedgerStyle.accent)
+                    }
+                }
+                Button("使用新版", action: useLatest)
+                    .ledgerPrimaryButton().listRowBackground(Color.clear)
+                    .accessibilityIdentifier("editor.acceptLatest")
+            }
+            .ledgerScene().scrollContentBackground(.hidden)
+            .navigationTitle("对比修改")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("保留草稿") { dismiss() } }
             }
         }
     }

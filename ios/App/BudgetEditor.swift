@@ -14,146 +14,168 @@ struct BudgetDraft: Identifiable {
 struct BudgetEditor: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var original: LedgerBudget
     @State private var category: String
     @State private var input: String
     @State private var confirming = false
-    @FocusState private var focused: Bool
+    @FocusState private var focus: EditorField?
     let draft: BudgetDraft
 
     init(draft: BudgetDraft) {
         self.draft = draft
+        _original = State(initialValue: draft.budget)
         _category = State(initialValue: draft.budget.category)
         _input = State(initialValue: draft.budget.revision > 0 ? LedgerMoney.input(draft.budget.amount) : "")
     }
 
     private var title: String { category.isEmpty ? "总预算" : "\(category)预算" }
 
+    private var editing: Bool { original.revision > 0 }
+
+    private var current: LedgerBudget? {
+        var target = original
+        target.category = category
+        return target.current(in: store.budgets)
+    }
+
+    private var newer: LedgerBudget? {
+        guard let current, current != original else { return nil }
+        return current
+    }
+
+    private var changed: Bool {
+        if category != original.category { return true }
+        if !editing { return !input.trimmed.isEmpty }
+        return LedgerMoney.cents(input) != original.amount
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    amountField
-                    if !input.isEmpty && LedgerMoney.cents(input) == nil {
-                        Text("请输入大于零的金额，整数最多 10 位，小数最多 2 位")
-                            .font(.footnote).foregroundStyle(.red)
-                    }
-                    if !draft.choices.isEmpty {
-                        choices
-                            .padding(16)
-                            .ledgerPanel()
-                    }
-                    if draft.budget.revision > 0 {
-                        Button(role: .destructive) {
-                            confirming = true
-                        } label: {
-                            Label("删除预算", systemImage: "trash")
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityIdentifier("budget.delete")
-                        .confirmationDialog("删除这项预算不会影响流水", isPresented: $confirming, titleVisibility: .visible) {
-                            Button("确认删除", role: .destructive) { commit(deleting: true) }
-                        }
-                    }
+            if store.currentBook?.id != original.bookId {
+                VStack(spacing: 16) {
+                    Text("原账本已不可用，草稿不会转到其他账本。")
+                    if !input.isEmpty { Text("\(title) · \(input) 元").textSelection(.enabled) }
+                    Button("返回预算") { dismiss() }.ledgerPrimaryButton()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+                .padding(18)
+            } else if editing && current == nil {
+                RemovedDetail(identifier: "budget.return")
+            } else {
+                form
             }
-            .scrollDismissesKeyboard(.interactively)
-            .ledgerScene()
-            .navigationTitle(draft.budget.revision > 0 ? "编辑预算" : "设置预算")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .disabled(store.busy)
-                        .accessibilityIdentifier("budget.cancel")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { commit(deleting: false) }
-                        .disabled(store.busy || LedgerMoney.cents(input) == nil)
-                        .accessibilityIdentifier("budget.save")
-                }
-            }
-            .disabled(store.busy)
-            .interactiveDismissDisabled(store.busy)
-            .onAppear { focused = true }
         }
         .reportErrors(store)
     }
 
-    private var amountField: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("\(draft.budget.period) · \(title)").font(.headline)
-            HStack {
-                Text("¥").foregroundStyle(LedgerStyle.accent)
-                TextField("0.00", text: $input)
-                    .keyboardType(.decimalPad)
-                    .focused($focused)
-                    .accessibilityLabel("预算金额（元）")
-                    .accessibilityIdentifier("budget.amount")
-                if focused {
-                    Button {
-                        focused = false
-                    } label: {
-                        Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
-                            .labelStyle(.iconOnly)
-                            .font(.body)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Circle())
+    private var form: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                amountField
+                if let message = LedgerMoney.inputError(input) {
+                    Text(message)
+                        .font(.footnote).foregroundStyle(.red)
+                }
+                if let newer {
+                    review(newer)
+                }
+                if !editing && !draft.choices.isEmpty {
+                    EditorCategoryGrid(editor: .budget, choices: draft.choices, selection: $category)
+                        .padding(16)
+                        .ledgerPanel()
+                }
+                if editing && newer == nil && changed {
+                    Button("还原本次修改", systemImage: "arrow.uturn.backward") {
+                        input = LedgerMoney.input(original.amount)
                     }
-                    .buttonStyle(.plain)
-                    .ledgerGlass(in: Circle())
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityIdentifier("budget.reset")
+                } else if editing && newer == nil {
+                    Button(role: .destructive) {
+                        confirming = true
+                    } label: {
+                        Label("删除预算", systemImage: "trash")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("budget.delete")
+                    .confirmationDialog("删除 \(original.period) 的\(title) \(LedgerMoney.display(Decimal(original.amount)))？流水不受影响。",
+                                        isPresented: $confirming, titleVisibility: .visible) {
+                        Button("确认删除", role: .destructive) { commit(deleting: true) }
+                        Button("取消", role: .cancel) {}
+                    }
                 }
             }
-            .font(.system(.largeTitle, design: .rounded, weight: .bold))
-            .minimumScaleFactor(0.55)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { SyncFailureNotice() }
+        .refreshable { await store.refresh() }
+        .scrollDismissesKeyboard(.interactively)
+        .ledgerScene()
+        .navigationTitle(editing ? "编辑预算" : "设置预算")
+        .navigationBarTitleDisplayMode(.inline)
+        .editorActions("budget", busy: store.busy, dismiss: dismiss,
+                       canSave: changed && newer == nil && LedgerMoney.cents(input) != nil, changed: changed) {
+            commit(deleting: false)
+        }
+        .onAppear { focus = .amount }
+    }
+
+    private var amountField: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(draft.budget.period) · \(title)").font(.subheadline.weight(.medium))
+                .foregroundStyle(LedgerStyle.secondary)
+            EditorAmountField(editor: .budget, text: $input, focus: $focus)
         }
         .padding(18)
         .foregroundStyle(LedgerStyle.ink)
         .ledgerHero()
     }
 
-    private var choices: some View {
-        let columns = Array(repeating: GridItem(.flexible()), count: typeSize.isAccessibilitySize ? 2 : 4)
-        return LazyVGrid(columns: columns, spacing: 16) {
-            ForEach(draft.choices, id: \.self) { name in
-                Button {
-                    category = name
-                } label: {
-                    VStack(spacing: 5) {
-                        CategoryIcon(category: name, selected: name == category)
-                        Text(name)
-                            .font(.subheadline.weight(name == category ? .semibold : .regular))
-                            .foregroundStyle(name == category ? LedgerStyle.accent : LedgerStyle.ink)
+    // 新旧金额在同一页核对。保留输入只更新比较基准，仍需再点保存才改变家人的预算。
+    private func review(_ latest: LedgerBudget) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if latest.period != original.period || latest.category != category {
+                Text("这项预算已移到其他周期或分类，请返回查看。")
+            } else {
+                Text("账本中的\(title)已是 \(LedgerMoney.display(Decimal(latest.amount)))。")
+                    .accessibilityIdentifier("budget.latest")
+                if LedgerMoney.cents(input) == latest.amount {
+                    Button("完成") { dismiss() }
+                        .frame(minHeight: 44)
+                } else {
+                    Button("使用新版") {
+                        original = latest
+                        input = LedgerMoney.input(latest.amount)
                     }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("budget.useLatest")
+                    Button("保留输入，继续编辑") { original = latest }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("budget.keepInput")
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(name == category ? .isSelected : [])
-                .accessibilityIdentifier("budget.choice.\(name)")
             }
         }
+        .font(.subheadline)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .ledgerPanel()
     }
 
     private func commit(deleting: Bool) {
-        var budget = draft.budget
+        guard newer == nil, !editing || current != nil else { return }
+        var budget = original
         if !deleting {
-            guard let amount = LedgerMoney.cents(input) else { return }
+            guard changed, let amount = LedgerMoney.cents(input) else { return }
             budget.amount = amount
             budget.category = category
         }
         Task {
-            await store.run {
-                guard store.currentBook?.id == budget.bookId else { throw Failure("账本已切换，请重新选择预算") }
-                if deleting {
-                    try await store.deleteBudget(budget)
-                } else {
-                    try await store.saveBudget(budget)
+            await store.runSaving {
+                switch try await store.saveBudget(budget, deleting: deleting) {
+                case .saved: dismiss()
+                case .review: focus = nil
                 }
-                dismiss()
             }
         }
     }

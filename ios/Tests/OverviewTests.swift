@@ -48,6 +48,28 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(summary.days(matching: "bus").first?.entries, [ticket])
         XCTAssertEqual(summary.days(matching: "餐饮").first?.entries, [breakfast])
         XCTAssertTrue(summary.days(matching: "娱乐").isEmpty)
+        XCTAssertEqual(summary.monthKey, "2024-02")
+        XCTAssertEqual(summary.entryCount, 3)
+        XCTAssertEqual(summary.days(matching: "  ").flatMap(\.entries), [pay, breakfast, ticket])
+    }
+
+    func testFilteredDailyTotalsPreserveMonthlyBalanceAndMatchExactCents() throws {
+        var food = record(1230, "餐饮", "2024-02-01")
+        food.accountId = "wallet"
+        let pay = record(10000, "工资", "2024-02-01", income: true)
+        let bus = record(123, "交通", "2024-02-01")
+        let month = try XCTUnwrap(LedgerDate.date("2024-02-01"))
+        let summary = LedgerSummary(entries: [food, pay, bus], month: month)
+        let day = try XCTUnwrap(summary.days(matching: "").first)
+        XCTAssertEqual(day.spent, 1353)
+        XCTAssertEqual(day.income, 10000)
+        XCTAssertEqual(summary.days(matching: "12.3").first?.entries, [food])
+        XCTAssertEqual(summary.days(matching: "1.23").first?.entries, [bus])
+        XCTAssertEqual(summary.days(matching: "钱包", accounts: ["wallet": "零钱钱包"]).first?.spent, 1230)
+        XCTAssertEqual(summary.days(matching: "", scope: .income).first?.entries, [pay])
+        XCTAssertEqual(summary.days(matching: "", scope: .expense).first?.income, 0)
+        XCTAssertTrue(summary.days(matching: "工资", scope: .expense).isEmpty)
+        XCTAssertEqual(summary.balance, 8647)
     }
 
     func testStatisticsSeparateIdenticalCategoryNamesAndCombineDays() throws {

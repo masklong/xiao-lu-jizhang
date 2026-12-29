@@ -31,17 +31,59 @@ ORDER = {
 }
 
 
-def snapshot(db, family):
-    result = {}
-    for resource, columns in FIELDS.items():
-        order = ORDER.get(resource, "rowid")
-        rows = db.execute(f"SELECT {columns} FROM {resource} WHERE family=? ORDER BY {order}", (family,))
-        records = [dict(row) for row in rows]
+def changed(db, family, resource=None, uid=None):
+    # 只在写入生效时推进版本，和业务数据一起提交或回滚。幂等重试不产生新版本。
+    db.execute("""UPDATE families SET workspace_base=workspace_version,workspace_version=?,
+                  changed_resource=?,changed_id=? WHERE selector=?""", (str(uuid4()), resource, uid, family))
+
+
+def collection(db, family, resource):
+    order = ORDER.get(resource, "rowid")
+    rows = db.execute(f"SELECT {FIELDS[resource]} FROM {resource} WHERE family=? ORDER BY {order}", (family,))
+    records = [dict(row) for row in rows]
+    if resource in ("books", "accounts"):
+        key = "primary" if resource == "books" else "included"
         for record in records:
-            for key in ("primary", "archived", "included"):
-                if key in record:
-                    record[key] = bool(record[key])
-        result[resource] = records
+            record[key] = bool(record[key])
+            record["archived"] = bool(record["archived"])
+    return records
+
+
+def snapshot(db, family, base=None):
+    result = {}
+    if base is not None:
+        version, previous, resource, uid = db.execute("""SELECT workspace_version,workspace_base,
+            changed_resource,changed_id FROM families WHERE selector=?""", (family,)).fetchone()
+        result["version"] = version
+        if base == version:
+            return dict(result, base=base)
+        if base == previous and resource in FIELDS:
+            result["base"] = base
+            if resource in ("entries", "movements"):
+                result.update(record_change(db, family, resource, uid))
+            else:
+                result[resource] = collection(db, family, resource)
+            return result
+
+    # 未协商版本、首次加载、跨版本或批量匿名化时，仍在原事务内读取全部集合。
+    for key in FIELDS:
+        result[key] = collection(db, family, key)
+    return result
+
+
+def record_change(db, family, resource, uid):
+    # 编辑记账日不会改变创建顺序。仅下发同日相邻记录的标识，不暴露数据库行号。
+    row = db.execute(f"""SELECT {FIELDS[resource]}, (SELECT newer.id FROM {resource} newer
+        WHERE newer.family=item.family AND newer.date=item.date AND newer.rowid>item.rowid
+        ORDER BY newer.rowid LIMIT 1) AS predecessor
+        FROM {resource} item WHERE family=? AND id=?""", (family, uid)).fetchone()
+    if not row:
+        return {"id": uid, resource: []}
+    record = dict(row)
+    after = record.pop("predecessor")
+    result = {"id": uid, resource: [record]}
+    if after:
+        result["after"] = after
     return result
 
 
@@ -120,6 +162,10 @@ def parse_values(resource, body):
     if kind == "transfer":
         if not target or source == target:
             raise Failure(400, "请选择不同的转出和转入账户")
+        if "expectedBalance" in body:
+            expected = body["expectedBalance"]
+            if type(expected) is not int or not -(2**63) <= expected < 2**63:
+                raise Failure(400, "请检查转入账户的原余额")
     elif kind != "adjustment" or target or value == 0:
         raise Failure(400, "请检查账户变动类型和金额")
     else:
@@ -146,8 +192,10 @@ def balance(db, family, uid):
         SELECT CASE WHEN kind='income' THEN amount ELSE -amount END
         FROM entries WHERE family=:family AND accountId=:uid
         UNION ALL
-        SELECT CASE WHEN kind='adjustment' OR toAccountId=:uid THEN amount ELSE -amount END
-        FROM movements WHERE family=:family AND (accountId=:uid OR toAccountId=:uid)
+        SELECT CASE WHEN kind='adjustment' THEN amount ELSE -amount END
+        FROM movements WHERE family=:family AND accountId=:uid
+        UNION ALL
+        SELECT amount FROM movements WHERE family=:family AND toAccountId=:uid
     """, {"family": family, "uid": uid})
     return sum(row[0] for row in changes)
 
@@ -167,9 +215,11 @@ def check_values(db, family, resource, uid, values, current):
     if resource == "accounts" and current:
         if current["kind"] != values["kind"] or current["opening"] != values["opening"]:
             raise Failure(422, "账户类型与期初金额不可修改，请用余额调整记录变化")
-    if resource == "movements" and values["kind"] == "adjustment":
-        if balance(db, family, values["accountId"]) != values["expectedBalance"]:
-            raise Failure(409, "账户余额已有变化，请刷新后重新调整")
+    if resource == "movements" and values["expectedBalance"] is not None:
+        # 还款核对转入账户，调账核对自身。相同标识的成功重放已在进入这里前返回。
+        account = values["toAccountId"] or values["accountId"]
+        if balance(db, family, account) != values["expectedBalance"]:
+            raise Failure(409, "账户余额已有变化，请按最新余额核对")
     if resource == "budgets":
         same = db.execute("""SELECT 1 FROM budgets WHERE family=? AND bookId=?
                              AND period=? AND category=? AND id<>?""",
@@ -190,9 +240,9 @@ def delete(db, family, resource, current):
             raise Failure(422, "请先移除相关流水和预算，或归档账本")
     if resource == "accounts":
         used = db.execute("""SELECT 1 FROM entries WHERE family=? AND accountId=?
-                             UNION ALL SELECT 1 FROM movements
-                             WHERE family=? AND (accountId=? OR toAccountId=?) LIMIT 1""",
-                          (family, uid, family, uid, uid))
+                             UNION ALL SELECT 1 FROM movements WHERE family=? AND accountId=?
+                             UNION ALL SELECT 1 FROM movements WHERE family=? AND toAccountId=? LIMIT 1""",
+                          (family, uid, family, uid, family, uid))
         if used.fetchone():
             raise Failure(422, "请先移除相关流水和变动，或归档账户")
 
@@ -212,6 +262,7 @@ def write(db, member, method, resource, uid, body, if_match, legacy_book=None):
             raise Failure(409, "记录已被其他成员更新，请刷新后再试")
         if method == "DELETE":
             delete(db, family, resource, current)
+            changed(db, family, resource, uid)
             return
         if identifier(body, "id") != uid:
             raise Failure(400, "记录标识不一致")
@@ -251,6 +302,7 @@ def write(db, member, method, resource, uid, body, if_match, legacy_book=None):
         assignments = ",".join(f"{key}=?" for key in values)
         db.execute(f"UPDATE {resource} SET {assignments},revision=revision+1 WHERE family=? AND id=?",
                    (*values.values(), family, uid))
+    changed(db, family, resource, uid)
 
 
 def previous_period(target):
@@ -291,6 +343,19 @@ def copy_budgets(db, member, body):
         raise Failure(409, "目标周期已有预算")
     if not items:
         raise Failure(404, "来源周期没有预算")
+    # 只比较用户看到的限额。其他账本、收支或无关周期变化不妨碍复制。
+    if "expectedAmounts" in body:
+        preview = body["expectedAmounts"]
+        if not isinstance(preview, dict) or any(type(value) is not int or not 0 < value <= MAX_AMOUNT
+                                                for value in preview.values()):
+            raise Failure(400, "请检查来源预算")
+        if preview != {row["category"]: row["amount"] for row in items}:
+            raise Failure(409, "上期预算已有变化，请重新核对")
+    if "expectedVersion" in body:
+        version = identifier(body, "expectedVersion").lower()
+        current = db.execute("SELECT workspace_version FROM families WHERE selector=?", (family,)).fetchone()[0]
+        if version != current:
+            raise Failure(409, "来源版本已有变化，请重新核对")
     # 请求标识和所有分类一起提交，写入失败后可用相同标识安全重试。
     db.execute("""INSERT INTO budget_copies (family,id,bookId,sourcePeriod,period,itemCount,author_id)
                   VALUES (?,?,?,?,?,?,?)""", (family, request_id, book, source, target, len(items), member["id"]))
@@ -298,15 +363,16 @@ def copy_budgets(db, member, body):
                       VALUES (?,?,?,?,?,?,?,?)""",
                    [(family, str(uuid4()), book, target, row["category"], row["amount"], member["id"], request_id)
                     for row in items])
+    changed(db, family, "budgets")
 
 
-def route(db, member, method, path, body, if_match):
+def route(db, member, method, path, body, if_match, base=None):
     family = member["family"]
     if method == "GET" and path == "/api/workspace":
-        return snapshot(db, family)
+        return snapshot(db, family, base)
     if method == "POST" and path == "/api/workspace/budgets/copy":
         copy_budgets(db, member, body)
-        return snapshot(db, family)
+        return snapshot(db, family, base)
 
     match = re.fullmatch(r"/api/(workspace/)?([a-z]+)(?:/([0-9a-fA-F-]{36}))?", path)
     if not match:
@@ -329,7 +395,7 @@ def route(db, member, method, path, body, if_match):
         raise Failure(404, "接口不存在")
     write(db, member, method, resource, uid, body, if_match, legacy_book)
     if not legacy_book:
-        return snapshot(db, family)
+        return snapshot(db, family, base)
     if method == "DELETE":
         return {}
     return dict(db.execute(f"SELECT {LEGACY_FIELDS} FROM entries WHERE family=? AND bookId=? AND id=?",

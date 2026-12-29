@@ -3,18 +3,19 @@ import SwiftUI
 struct AssetDetail: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     let id: String
     @Binding var hidden: Bool
     @State private var editor: AssetPanel?
     @State private var pending: AssetAction?
+    @State private var savedMovement: LedgerMovement?
 
     var body: some View {
         let account = store.accounts.first { $0.id == id }
         List {
-            if let account {
+            if let account, let balance = store.assetSummary.balances[id] {
                 let history = AssetActivity.history(for: account, entries: store.allEntries, movements: store.movements,
                                                     books: store.books, accounts: store.accounts)
-                let balance = history.reduce(Decimal(account.opening)) { $0 + $1.amount }
                 header(account, balance: balance)
                 actions(account, balance: balance, canDelete: history.isEmpty)
                 Section("余额变动 · 所有账本") {
@@ -27,9 +28,11 @@ struct AssetDetail: View {
                     .foregroundStyle(.secondary)
                 }
                 .listRowBackground(LedgerRowBackground())
-            } else {
-                ContentUnavailableView("账户已删除", systemImage: "wallet.pass.fill")
+                .listRowSeparator(.hidden)
+            } else if editor == nil {
+                RemovedAsset()
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             }
         }
         .listSectionSpacing(16)
@@ -41,9 +44,19 @@ struct AssetDetail: View {
                 AssetVisibilityButton(hidden: $hidden)
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { SyncFailureNotice() }
         .refreshable { await store.refresh() }
-        .sheet(item: $editor) { AssetSheet(panel: $0, hidden: $hidden) }
-        .confirmationDialog(pending?.message ?? "", isPresented: Binding(
+        .onChange(of: account == nil) { _, removed in
+            // 原账户移除只取消旧操作。转账页仍能更换账户，保留金额、日期和备注。
+            if removed { pending = nil }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            AssetReceipt(movement: $savedMovement, hidden: hidden)
+        }
+        .sheet(item: $editor) {
+            AssetSheet(panel: $0, hidden: $hidden, savedMovement: $savedMovement)
+        }
+        .confirmationDialog(pending?.message(accounts: store.accounts, hidden: hidden) ?? "", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), titleVisibility: .visible, presenting: pending) { action in
             Button(action.title, role: .destructive) { perform(action) }
@@ -56,7 +69,7 @@ struct AssetDetail: View {
             HStack(spacing: 12) {
                 AssetKindIcon(kind: account.kind)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(AssetKind.title(account.kind)).font(.subheadline.weight(.medium))
+                    Text(AssetKind.appearance(account.kind).title).font(.subheadline.weight(.medium))
                     AssetAmount(balance: balance, hidden: hidden,
                                 font: .system(.title, design: .rounded, weight: .bold))
                         .accessibilityIdentifier("account.balance")
@@ -65,7 +78,7 @@ struct AssetDetail: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(18)
             .foregroundStyle(LedgerStyle.ink)
             .ledgerHero()
             .listRowInsets(EdgeInsets())
@@ -77,11 +90,11 @@ struct AssetDetail: View {
                                   id: "account.adjust", compact: true) {
                         editor = .adjustment(account, balance)
                     }
-                    AssetShortcut(title: "转账还款", symbol: "arrow.left.arrow.right",
-                                  id: "account.transfer",
-                                  enabled: store.accounts.contains { !$0.archived && $0.id != id },
-                                  compact: true) {
-                        editor = .transfer(account)
+                    if store.accounts.contains(where: { !$0.archived && $0.id != id }) {
+                        AssetShortcut(title: "转账还款", symbol: "arrow.left.arrow.right",
+                                      id: "account.transfer", compact: true) {
+                            editor = .transfer(account)
+                        }
                     }
                 }
             }
@@ -90,19 +103,24 @@ struct AssetDetail: View {
 
     private func actions(_ account: LedgerAccount, balance: Decimal, canDelete: Bool) -> some View {
         Section {
-            Button("编辑账户", systemImage: "pencil") { editor = .edit(account) }
-                .accessibilityIdentifier("account.edit")
-            Button(account.archived ? "恢复账户" : "归档账户",
-                   systemImage: account.archived ? "arrow.uturn.backward" : "archivebox") {
-                pending = .archive(account)
+            let row = typeSize.ledgerRow(spacing: 8)
+            row {
+                Button("编辑账户") { editor = .edit(account) }
+                    .accessibilityIdentifier("account.edit")
+                Button(account.archived ? "恢复账户" : "归档账户") {
+                    if account.archived { perform(.archive(account)) }
+                    else { pending = .archive(account) }
+                }
+                .accessibilityIdentifier(account.archived ? "account.restore" : "account.archive")
+                Button("删除账户", role: .destructive) { pending = .delete(account) }
+                    .disabled(!canDelete)
+                    .accessibilityIdentifier("account.delete")
             }
-            .accessibilityIdentifier(account.archived ? "account.restore" : "account.archive")
-            Button("删除账户", systemImage: "trash", role: .destructive) { pending = .delete(account) }
-                .disabled(!canDelete)
-                .accessibilityIdentifier("account.delete")
+            .buttonStyle(AccountCommand())
+            .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
         } footer: {
             if !canDelete {
-                Text("关联收支或余额变动的账户不能删除。归档后保留历史和计入总额设置。")
+                Text(account.archived ? "账户已归档，保留历史明细和计入设置。" : "有关联记录，无法删除。归档会保留历史明细和计入设置。")
             } else if balance != 0 {
                 Text("删除账户也会移除期初余额。")
             }
@@ -112,9 +130,10 @@ struct AssetDetail: View {
 
     private func row(_ item: AssetActivity) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack {
+            let row = typeSize.ledgerRow(spacing: 8)
+            row {
                 Text(item.title).font(.headline)
-                Spacer()
+                if !typeSize.isAccessibilitySize { Spacer() }
                 let sign = item.amount > 0 ? "+" : "−"
                 Text(hidden ? "••••••" : sign + LedgerMoney.display(abs(item.amount)))
                     .font(.headline.monospacedDigit())
@@ -141,19 +160,98 @@ struct AssetDetail: View {
 
     private func perform(_ action: AssetAction) {
         Task {
-            await store.run {
+            await store.runSaving {
                 switch action {
                 case .archive(var account):
                     account.archived.toggle()
-                    try await store.saveAccount(account)
+                    guard try await store.saveAccount(account) else {
+                        throw Failure("家人已修改账户，已同步最新设置。")
+                    }
                 case .delete(let account):
-                    try await store.deleteAccount(account)
-                    dismiss()
+                    if try await store.saveAccount(account, deleting: true) { dismiss() }
                 case .undo(let movement):
-                    try await store.deleteMovement(movement)
+                    try await store.undoMovement(movement)
                 }
             }
         }
+    }
+}
+
+// 转账前后净资产常常不变。只给刚核实的这笔回执，撤销仍需核对两端变动。
+struct AssetReceipt: View {
+    @EnvironmentObject private var store: Store
+    @Binding var movement: LedgerMovement?
+    let hidden: Bool
+    @State private var confirming = false
+
+    var body: some View {
+        if let item = movement, store.movements.contains(item) {
+            let message = item.kind == "transfer" ? "已记录转账" : "已调整余额"
+            HStack(spacing: 14) {
+                Label(message, systemImage: "checkmark.circle.fill")
+                    .accessibilityIdentifier("movement.saved")
+                Button { confirming = true } label: {
+                    Text("撤销").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(store.busy)
+                .accessibilityIdentifier("movement.undoLast")
+                .confirmationDialog(AssetBalance.undoMessage(for: item, accounts: store.accounts, hidden: hidden),
+                                    isPresented: $confirming, titleVisibility: .visible) {
+                    Button("确认撤销", role: .destructive) {
+                        Task {
+                            await store.runSaving {
+                                try await store.undoMovement(item)
+                                if movement == item { movement = nil }
+                            }
+                        }
+                    }
+                    Button("取消", role: .cancel) {}
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(LedgerStyle.onAccent)
+            .padding(.horizontal, 18)
+            .background(LedgerStyle.accent, in: RoundedRectangle(cornerRadius: 20))
+            .padding(.bottom, 8)
+            .task(id: item.id) { AccessibilityNotification.Announcement(message).post() }
+            .task(id: confirming ? nil : item.id) {
+                guard !confirming else { return }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                if movement == item && !confirming { movement = nil }
+            }
+        }
+    }
+}
+
+// 详情与编辑页共用失效状态，避免继续操作旧账户或朗读旧金额。
+struct RemovedAsset: View {
+    @Environment(\.dismiss) private var dismiss
+    @AccessibilityFocusState private var backFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 14) {
+            LedgerEmptyState(symbol: "wallet.pass", title: "账户已移除", message: "请返回列表查看其他账户。")
+            Button("返回列表") { dismiss() }
+                .ledgerPrimaryButton()
+                .accessibilityIdentifier("account.removed.back")
+                .accessibilityFocused($backFocused)
+        }
+        .padding(18)
+        .onAppear { backFocused = true }
+    }
+}
+
+private struct AccountCommand: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(configuration.role == .destructive ? Color.red : LedgerStyle.accent)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+            .opacity(!enabled || configuration.isPressed ? 0.45 : 1)
     }
 }
 
@@ -162,20 +260,26 @@ private enum AssetAction {
 
     var title: String {
         switch self {
-        case .archive(let account): return account.archived ? "确认恢复" : "确认归档"
+        case .archive: return "确认归档"
         case .delete: return "确认删除"
         case .undo: return "确认撤销"
         }
     }
 
-    var message: String {
+    func message(accounts: [LedgerAccount], hidden: Bool) -> String {
         switch self {
         case .archive(let account):
-            return account.archived ? "恢复后，家人可继续使用此账户记账。" : "归档后暂停新增记账，保留历史和计入总额设置。"
-        case .delete:
-            return "永久删除此账户及其期初余额？此操作无法撤销。"
+            return "归档「\(account.name)」？全家将暂停使用此账户，历史和计入设置不变，随时可恢复。"
+        case .delete(let account):
+            var message = "永久删除「\(account.name)」？"
+            if account.opening != 0 {
+                let direction = account.opening < 0 ? "期初欠款" : "期初余额"
+                let amount = hidden ? "" : " " + LedgerMoney.display(abs(Decimal(account.opening))) + " "
+                message += direction + amount + "也会删除。"
+            }
+            return message + "此操作无法撤销。"
         case .undo(let movement):
-            return movement.kind == "transfer" ? "撤销转账会同时更新两个账户的余额。" : "撤销这次余额调整？"
+            return AssetBalance.undoMessage(for: movement, accounts: accounts, hidden: hidden)
         }
     }
 }

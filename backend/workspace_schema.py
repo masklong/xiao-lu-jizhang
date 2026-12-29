@@ -1,4 +1,4 @@
-"""家庭账本 v2 结构升级，调用者负责整个升级事务。"""
+"""家庭账本结构升级，调用者负责整个升级事务。"""
 
 from uuid import uuid4
 
@@ -88,3 +88,19 @@ def upgrade(db):
     for table in ("books", "accounts", "entries", "budgets", "movements"):
         db.execute(f"CREATE INDEX {table}_uuid ON {table}(family,id COLLATE NOCASE)")
     db.execute("CREATE INDEX deleted_uuid ON deleted_resources(family,resource,id COLLATE NOCASE)")
+
+
+def upgrade_sync(db):
+    # 每个家庭仅保留最近一次变更。独立随机版本避免恢复备份后复用旧分支的版本号。
+    for column in ("workspace_version", "workspace_base", "changed_resource", "changed_id"):
+        db.execute(f"ALTER TABLE families ADD COLUMN {column} TEXT")
+    for row in db.execute("SELECT selector FROM families").fetchall():
+        db.execute("UPDATE families SET workspace_version=? WHERE selector=?", (str(uuid4()), row[0]))
+
+    # 反向扫描使日期和隐含 rowid 同向倒序，调账与关联检查按家庭、账户或账本定位。
+    for table, index in (("entries", "by_date"), ("movements", "movements_by_date")):
+        db.execute(f"DROP INDEX IF EXISTS {index}")
+        db.execute(f"CREATE INDEX {index} ON {table}(family,date)")
+        db.execute(f"CREATE INDEX {table}_account ON {table}(family,accountId)")
+    db.execute("CREATE INDEX movements_target ON movements(family,toAccountId)")
+    db.execute("CREATE INDEX entries_book ON entries(family,bookId)")

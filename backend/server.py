@@ -103,7 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             body = self.read_body()
             with closing(ledger.connect(self.server.path)) as db, db:
                 result = ledger.route(db, self.command, path, self.headers.get("Authorization", ""),
-                                      body, self.headers.get("If-Match"), self.server.create_key)
+                                      body, self.headers.get("If-Match"), self.server.create_key,
+                                      self.headers.get("X-Workspace-Version"))
         except ledger.Failure as exc:
             status, reason = exc.args
             result = {"error": reason}
