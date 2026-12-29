@@ -1,13 +1,21 @@
 import XCTest
 
+extension XCUIElement {
+    // 已经可操作时直接点击，避免每次都等 XCTest 首次轮询。尚未就绪的按钮保留原等待和滚入视口行为。
+    @MainActor
+    func tapLedgerButton(_ name: String, file: StaticString, line: UInt) {
+        let ready = exists && isEnabled && isHittable
+        XCTAssertTrue(ready || waitForExistence(timeout: 8), "按钮缺失 \(name)", file: file, line: line)
+        tap()
+    }
+}
+
 @MainActor
 final class LedgerFlowTests: XCTestCase {
     private let app = XCUIApplication()
 
     private func tap(_ button: String, file: StaticString = #filePath, line: UInt = #line) {
-        let target = app.buttons[button]
-        XCTAssertTrue(target.waitForExistence(timeout: 8), "按钮缺失 \(button)", file: file, line: line)
-        target.tap()
+        app.buttons[button].tapLedgerButton(button, file: file, line: line)
     }
 
     private func amount(_ key: String, _ expected: String, file: StaticString = #filePath, line: UInt = #line) {

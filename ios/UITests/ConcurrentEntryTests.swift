@@ -47,9 +47,7 @@ final class ConcurrentEntryTests: XCTestCase {
     }
 
     private func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
-        let button = app.buttons[id]
-        XCTAssertTrue(button.waitForExistence(timeout: 8), "未找到按钮 \(id)", file: file, line: line)
-        button.tap()
+        app.buttons[id].tapLedgerButton(id, file: file, line: line)
     }
 
     private func capture(_ name: String) {

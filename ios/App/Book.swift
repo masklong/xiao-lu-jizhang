@@ -70,7 +70,11 @@ struct Book: View {
             VStack(spacing: 0) {
                 titleBar
                 VStack(spacing: 0) { notices }
+                    // 提醒下方是可连续点按的月份栏。用户主动收起时立即交还点击位置。
                     .ledgerMotion(.change, value: noticeState)
+                    .transaction(value: store.showRecoveryReminder) { transaction in
+                        if !store.showRecoveryReminder { transaction.disablesAnimations = true }
+                    }
             }
             .background(LedgerStyle.paper)
         }
