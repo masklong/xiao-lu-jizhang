@@ -148,7 +148,7 @@ struct ArtworkPicker: View {
         } header: {
             Text("图标")
         } footer: {
-            Text("照片居中裁成正方形，保存后只同步缩略图。家庭空间内的成员都可以看到。")
+            Text("照片居中裁成正方形，仅保存缩略图。家庭空间内的成员都可以看到。")
         }
         .listRowBackground(LedgerRowBackground())
         .task(id: photo) {

@@ -26,11 +26,6 @@ struct BudgetAllocation: Identifiable {
 }
 
 extension Store {
-    private struct AllocationRequest: Encodable {
-        let bookId, period: String
-        let changes: [EntrySplit]
-    }
-
     func allocate(_ source: BudgetAllocation, parts: [EntrySplit]) async throws {
         let book = source.total.bookId
         let period = source.total.period
@@ -40,21 +35,19 @@ extension Store {
         }
         let changes = source.changes(to: parts)
         guard !changes.isEmpty else { return }
-        let request = AllocationRequest(bookId: book, period: period, changes: changes)
-        let body = try JSONEncoder().encode(request)
-        guard body.count <= 16 * 1024 else { throw Failure("本次修改的分类过多，请分批保存") }
+        guard Set(parts.map(\.category)).count == parts.count else { throw Failure("分配分类不能重复") }
         let expected = Dictionary(uniqueKeysWithValues: parts.map { ($0.category, $0.amount) })
         func matches(_ rows: [LedgerBudget]) -> Bool {
             let result = BudgetLimits(rows, bookID: book, period: period)
             return result.total == source.total && result.amounts.filter { !$0.key.isEmpty } == expected
         }
 
-        let owner = session
+        let owner = visit
         do {
-            try await syncWorkspace("workspace/budgets/allocate", "POST", body) { next in
+            try await syncWorkspace(.allocate(bookId: book, period: period, changes: changes)) { next in
                 guard matches(next.budgets) else { throw Failure.invalidResponse }
             }
-        } catch let failure as Failure where owner == session {
+        } catch let failure as Failure where owner == visit {
             if failure.status == 404 { throw Failure("请升级记账服务后再分配预算") }
             guard failure.uncertainWrite || failure.status == 409 else { throw failure }
             // 回执丢失只读回核对。并发拒绝不能误报成本次成功。

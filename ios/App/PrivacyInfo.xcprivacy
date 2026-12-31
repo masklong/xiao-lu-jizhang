@@ -5,7 +5,7 @@
     <key>NSPrivacyAccessedAPITypes</key>
     <array>
         <dict>
-            <!-- AppStorage 仅保存本应用的外观和金额显示偏好。 -->
+            <!-- 本应用的外观、金额显示、空间和本机账本选择偏好。 -->
             <key>NSPrivacyAccessedAPIType</key>
             <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
             <key>NSPrivacyAccessedAPITypeReasons</key>

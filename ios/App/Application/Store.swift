@@ -3,15 +3,21 @@ import Combine
 
 // 切走又返回时，凭据和账本选择可能与之前完全相同。访问标识只保存在内存。
 struct SpaceVisit: Equatable {
-    fileprivate let id: UUID
+    let id: UUID
+    let local: Bool
     let session: Session?
 }
 
 // 负责会话切换和操作互斥，跨空间时统一清理账本与待办状态。
 @MainActor
 final class Store: ObservableObject {
-    @Published private(set) var session: Session?
-    @Published private(set) var needsCredentialSave = false
+    @Published private var credentials: SessionStore
+    @Published private(set) var spaces: SpaceStore
+    var cloudSession: Session? { credentials.current }
+    var session: Session? { isLocal ? nil : cloudSession }
+    var needsCredentialSave: Bool { credentials.needsSave }
+    var credentialReadIssue: String? { credentials.restoreIssue }
+
     @Published private(set) var showRecoveryReminder = false
     @Published private(set) var family: FamilyInfo?
     @Published private(set) var busy = false
@@ -21,36 +27,24 @@ final class Store: ObservableObject {
     @Published var bookNotice: String?
     @Published var error: String?
 
-    @Published var todoQueue: [TodoChange] = []
-    @Published var todoChecks: [TodoChange] = []
-    @Published var todoRollback: TodoChange?
-    @Published var todoNotice: String?
-
+    @Published var todoState = TodoState()
     var pendingCopies = [String: String]()
-    private var visitID = UUID()
-    var visit: SpaceVisit { SpaceVisit(id: visitID, session: session) }
+    var visit: SpaceVisit { SpaceVisit(id: spaces.visitID, local: isLocal, session: session) }
 
     private let client: SpaceClient
-    private let save: (Session?) throws -> Void
 
-    init(load: () throws -> Session? = Vault.load,
+    init(spaces: SpaceStore = .device, load: () throws -> Session? = Vault.load,
          save: @escaping (Session?) throws -> Void = Vault.save,
          transport: @escaping SpaceClient.Transport = SpaceClient.send) {
-        self.save = save
+        self.spaces = spaces
+        self.credentials = SessionStore(load: load, save: save)
         self.client = SpaceClient(transport: transport)
-        do {
-            if let stored = try load() {
-                guard stored.valid else { throw Failure("登录信息已损坏，请重新加入或恢复家庭") }
-                session = stored
-            }
-        } catch {
-            self.error = (error as? Failure)?.message ?? "登录信息无法读取，请重新加入或恢复家庭"
-        }
+        if !spaces.isLocal { self.error = credentials.restoreIssue }
     }
 
     func run(todoRequest: String? = nil, _ action: () async throws -> Void) async {
         // 首笔待办入队到异步任务启动之间也要独占写入，避免刷新抢占导致队列滞留。
-        guard !busy, todoQueue.first?.command.request == todoRequest else { return }
+        guard !busy, todoState.queue.first?.command.request == todoRequest else { return }
         busy = true
         // 立即防重，只有耗时操作才显示进度，结束时撤销本次计时。
         let progress = Task {
@@ -68,7 +62,7 @@ final class Store: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
-            self.error = (error as? Failure)?.message ?? "操作未完成，请稍后重试"
+            self.error = (error as? LocalIssue)?.message ?? (error as? Failure)?.message ?? "操作未完成，请稍后重试"
         }
     }
 
@@ -91,6 +85,8 @@ final class Store: ObservableObject {
     func response(_ path: String, _ method: String, _ body: Data? = nil,
                   loginBase: URL? = nil, revision: Int? = nil, version: String? = nil) async throws -> Data {
         let expected = visit
+        // 即使钥匙串仍有登录态，本机访问也没有 HTTP 能力。
+        guard !expected.local else { throw LocalIssue("请先切换到云端空间。") }
         do {
             let data = try await client.data(path, method, body, session: expected.session, loginBase: loginBase,
                                              revision: revision, version: version,
@@ -117,7 +113,10 @@ final class Store: ObservableObject {
     }
 
     // 账户总额按当前登录身份汇总，个人账本不会与家庭共享。
-    var assetScope: String { session?.personal == true ? "个人" : "家庭" }
+    var assetScope: String {
+        if isLocal { return "本机" }
+        return shared ? "家庭" : "个人"
+    }
 
     // MARK: - 登录与本机凭据
 
@@ -165,6 +164,7 @@ final class Store: ObservableObject {
               fields["recoveryCode"].map({ $0 == auth.recoveryCode }) ?? true else {
             throw Failure.invalidResponse
         }
+        switchSpace(local: false)
         showRecoveryReminder = path == "create"
         try persist(next)
     }
@@ -176,9 +176,8 @@ final class Store: ObservableObject {
     private func persist(_ next: Session) throws {
         guard next.valid else { throw Failure.invalidResponse }
         // 服务器已提交，即使钥匙串暂时不可写也保留新码供用户立即备份。
-        session = next
         do {
-            try saveCurrent(next)
+            try credentials.accept(next)
         } catch {
             if next.personal == true {
                 throw Failure("钥匙串写入失败，请重试保存。重新打开后可能需要再次登录")
@@ -189,14 +188,8 @@ final class Store: ObservableObject {
 
     // 只标记当前会话是否需要落盘，不另存旧令牌、旧码或待重放的请求。
     func saveCurrent(_ current: Session) throws {
-        guard current == session, current.valid else { throw Failure.invalidResponse }
-        do {
-            try save(current)
-            needsCredentialSave = false
-        } catch {
-            needsCredentialSave = true
-            throw Failure("本机凭据保存失败，请解锁设备后重试")
-        }
+        guard !isLocal else { throw Failure.invalidResponse }
+        try credentials.persist(current)
     }
 
     func retryCredentialSave() {
@@ -208,35 +201,37 @@ final class Store: ObservableObject {
         }
     }
 
-    private func reset() {
-        visitID = UUID()
-        session = nil
-        needsCredentialSave = false
+    func switchSpace(local: Bool, remember: Bool = true) {
+        spaces.enter(local: local, remember: remember)
+        error = nil
         showRecoveryReminder = false
         family = nil
         ledgerSync.initialRead?.cancel()
         ledgerSync = WorkspaceSync()
-        todoQueue.removeAll()
-        todoChecks.removeAll()
-        todoRollback = nil
-        todoNotice = nil
+        todoState = TodoState()
         pendingCopies.removeAll()
         bookNotice = nil
     }
 
+    private func reset() {
+        switchSpace(local: false)
+        credentials.discard()
+    }
+
     private func clearRevokedSession() throws {
-        reset()
+        switchSpace(local: false)
         do {
-            try save(nil)
+            try credentials.clear(revoked: true)
         } catch {
             throw Failure("会话已失效，本机凭据清理失败，请解锁设备后重试")
         }
     }
 
     func leave() {
+        guard !isLocal else { return }
         do {
-            try save(nil)
-            reset()
+            try credentials.clear(revoked: false)
+            switchSpace(local: false)
         } catch {
             self.error = "未能清理本机凭据，请重试"
         }
@@ -314,18 +309,6 @@ final class Store: ObservableObject {
         }
     }
 
-    // 将旧码失效状态先写入钥匙串，响应丢失或应用中断后也不能再把旧码当成有效凭据。
-    private func prepareRotation(_ pending: Session) throws {
-        try Task.checkCancellation()
-        do {
-            try save(pending)
-        } catch {
-            throw Failure("无法写入钥匙串，尚未提交操作。请解锁设备后重试")
-        }
-        session = pending
-        needsCredentialSave = false
-    }
-
     func rotateRecovery() async throws {
         struct Recovery: Decodable {
             let recoveryCode: String
@@ -334,7 +317,7 @@ final class Store: ObservableObject {
         guard var current = session, current.personal != true, current.owner == true else { throw Failure("仅创建人可重置恢复码") }
         let previous = current.recoveryCode
         current.recoveryCode = nil
-        try prepareRotation(current)
+        try credentials.prepareRotation(current)
         do {
             let result: Recovery = try await request("recovery", "POST", Data("{}".utf8))
             current.recoveryCode = result.recoveryCode
@@ -364,7 +347,7 @@ final class Store: ObservableObject {
 
         guard var current = session, current.personal != true, current.owner == true else { throw Failure("仅创建人可管理家庭邀请") }
         current.invitePending = true
-        try prepareRotation(current)
+        try credentials.prepareRotation(current)
         do {
             let result: Invite
             if let id {
@@ -411,16 +394,31 @@ final class Store: ObservableObject {
         }
     }
 
+    // 恢复后的空间使用全新访问标识和主账本，旧草稿与缓存不再可见。
+    func restoreLocal(_ data: Data, password: String) async throws {
+        guard session == nil else { throw LocalIssue("请先进入本机空间。") }
+        let original = visit
+        try await spaces.localAccess().restore(data, password: password)
+        guard original == visit else { throw CancellationError() }
+        spaces.select(nil)
+        switchSpace(local: true)
+        bookNotice = "本机账本已从备份恢复。"
+    }
+
     func selectBook(_ id: String) {
-        guard var current = session, books.contains(where: { $0.id == id && !$0.archived }) else {
+        guard hasSpace, books.contains(where: { $0.id == id && !$0.archived }) else {
             error = "账本已不可用，请刷新后重试"
             return
         }
         bookNotice = nil
+        if isLocal {
+            spaces.select(id)
+            return
+        }
+        guard var current = session else { return }
         current.selectedBookID = id
-        session = current
         do {
-            try saveCurrent(current)
+            try credentials.accept(current)
         } catch {
             self.error = "已切换账本，但本机未能记住选择。下次打开请重新选择"
         }

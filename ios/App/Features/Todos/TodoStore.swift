@@ -1,5 +1,13 @@
 import Foundation
 
+// 当前访问的乐观更新、待核对请求和反馈必须整体释放。
+struct TodoState {
+    var queue: [TodoChange] = []
+    var checks: [TodoChange] = []
+    var rollback: TodoChange?
+    var notice: String?
+}
+
 // 请求标识用于超时后的只读核对。同一期的最终排重由服务端按计划和到期日执行。
 struct TodoCommand: Encodable {
     enum Action: String, Encodable { case create, edit, pause, resume, end, delete, complete, skip, record, reuse, undo }
@@ -61,10 +69,9 @@ extension Store {
 
     func submitTodo(_ command: TodoCommand, revision: Int, unverified: () -> Void = {}) async throws {
         let expected = visit
-        guard expected.session != nil, snapshot?.version != nil else { throw Failure("请升级记账服务并刷新后再使用待办。") }
-        let data = try JSONEncoder().encode(command)
+        guard hasSpace, snapshot?.version != nil else { throw Failure("请升级记账服务并刷新后再使用待办。") }
         do {
-            try await syncWorkspace("workspace/todos", "POST", data, revision: revision == 0 ? nil : revision) { value in
+            try await syncWorkspace(.todo(command, revision: revision)) { value in
                 guard command.confirmed(in: value, revision: revision) else { throw Failure.invalidResponse }
             }
         } catch let failure as Failure where visit == expected && (failure.uncertainWrite || [404, 409, 422].contains(failure.status)) {
@@ -111,7 +118,7 @@ struct TodoChange: Identifiable, Equatable {
 extension Store {
     var displayedTodos: TodoCollection {
         var value = todos
-        for change in todoQueue { change.project(into: &value) }
+        for change in todoState.queue { change.project(into: &value) }
         return value
     }
 
@@ -121,35 +128,35 @@ extension Store {
     }
 
     func todoLocked(_ id: String) -> Bool {
-        todoQueue.contains { $0.id == id } || todoChecks.contains { $0.id == id }
+        todoState.queue.contains { $0.id == id } || todoState.checks.contains { $0.id == id }
     }
 
     // 先接收本地操作，再串行提交。每个期次只允许一个在途请求，不因动画结束而重发。
     @discardableResult
     func stageTodo(_ command: TodoCommand, for item: TodoOccurrence) -> Bool {
-        guard session != nil, command.occurrenceID == item.id, !todoLocked(item.id),
-              !busy || !todoQueue.isEmpty, todos.plans.contains(item.plan) else { return false }
+        guard hasSpace, command.occurrenceID == item.id, !todoLocked(item.id),
+              !busy || !todoState.queue.isEmpty, todos.plans.contains(item.plan) else { return false }
         if command.action == .undo {
             guard todos.results.contains(where: { $0.id == item.id && $0.request == command.original }) else { return false }
         } else {
             guard !todos.handled.contains(item.id) else { return false }
         }
-        todoQueue.append(TodoChange(item: item, command: command))
-        guard todoQueue.count == 1 else { return true }
+        todoState.queue.append(TodoChange(item: item, command: command))
+        guard todoState.queue.count == 1 else { return true }
         Task {
             await self.runSaving(todoRequest: command.request) {
-                while let change = self.todoQueue.first {
+                while let change = self.todoState.queue.first {
                     do {
                         try await self.submitTodo(change.command, revision: change.item.plan.revision) {
-                            self.todoChecks.append(change)
+                            self.todoState.checks.append(change)
                         }
                     } catch {
-                        guard self.todoQueue.first == change else { return }
-                        self.todoRollback = change
-                        self.error = (error as? Failure)?.message ?? "操作未完成，请刷新核对。"
+                        guard self.todoState.queue.first == change else { return }
+                        self.todoState.rollback = change
+                        self.error = (error as? LocalIssue)?.message ?? (error as? Failure)?.message ?? "操作未完成，请刷新核对。"
                     }
-                    guard self.todoQueue.first?.command.request == change.command.request else { return }
-                    self.todoQueue.removeFirst()
+                    guard self.todoState.queue.first?.command.request == change.command.request else { return }
+                    self.todoState.queue.removeFirst()
                 }
             }
         }
@@ -157,8 +164,8 @@ extension Store {
     }
 
     func resolveTodoChecks(in value: LedgerWorkspace) {
-        let matches = todoChecks.filter { $0.command.confirmed(in: value, revision: $0.item.plan.revision) }
-        todoNotice = "待办核对完成，已确认 \(matches.count) / \(todoChecks.count) 项，请以最新记录为准。"
-        todoChecks.removeAll()
+        let matches = todoState.checks.filter { $0.command.confirmed(in: value, revision: $0.item.plan.revision) }
+        todoState.notice = "待办核对完成，已确认 \(matches.count) / \(todoState.checks.count) 项，请以最新记录为准。"
+        todoState.checks.removeAll()
     }
 }

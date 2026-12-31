@@ -21,6 +21,7 @@ struct SpaceClient {
 
     private static let client: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.timeoutIntervalForResource = 30

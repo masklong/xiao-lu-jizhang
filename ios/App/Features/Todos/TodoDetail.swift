@@ -108,7 +108,7 @@ struct TodoDetail: View {
                 }
             }
             .ledgerMotion(.change, value: submitting?.request)
-            .onChange(of: submitting != nil && store.todoQueue.isEmpty) { _, ready in
+            .onChange(of: submitting != nil && store.todoState.queue.isEmpty) { _, ready in
                 guard ready, let command = submitting else { return }
                 if let workspace = store.workspace, command.confirmed(in: workspace, revision: item.plan.revision) {
                     finished(command)

@@ -53,8 +53,6 @@ struct FamilyView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var pending: FamilyAction?
     @State private var verified = false
-    @AppStorage("ledger.appearance") private var appearance = "light"
-    @AppStorage(LedgerPreferences.amountPrivacyKey) private var amountsHidden = false
     @State private var visibleCode: VisibleCode?
     @State private var inviteUpdated = false
     @State private var recoveryUpdated = false
@@ -75,18 +73,7 @@ struct FamilyView: View {
                     recovery.listRowBackground(LedgerRowBackground())
                 }
                 Section("记账设置") {
-                    NavigationLink {
-                        CatalogManager(accounts: true)
-                    } label: {
-                        Label("账户类型管理", systemImage: "wallet.pass")
-                    }
-                    .accessibilityIdentifier("settings.accounts")
-                    NavigationLink {
-                        CatalogManager(accounts: false)
-                    } label: {
-                        Label("收支分类管理", systemImage: "square.grid.2x2")
-                    }
-                    .accessibilityIdentifier("settings.categories")
+                    CatalogLinks()
                     NavigationLink {
                         ExcelView()
                     } label: {
@@ -107,8 +94,17 @@ struct FamilyView: View {
             .navigationTitle(current.personal == true ? "个人设置" : "我的家庭")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if store.slowOperation {
-                    ToolbarItem(placement: .topBarLeading) { ProgressView() }
+                ToolbarItem(placement: .topBarLeading) {
+                    if store.slowOperation {
+                        ProgressView()
+                    } else {
+                        Button("本机账本") {
+                            Task { await store.run { try await store.useLocal() } }
+                        }
+                        .disabled(store.busy)
+                        .accessibilityHint("切换到独立保存的本机账本，不会复制云端账目")
+                        .accessibilityIdentifier("space.local")
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
@@ -305,25 +301,7 @@ struct FamilyView: View {
                 Button("重试保存本机登录信息", systemImage: "arrow.clockwise", action: store.retryCredentialSave)
                     .accessibilityIdentifier("family.retrySave")
             }
-            Picker(selection: $appearance) {
-                Text("浅色").tag("light")
-                Text("深色").tag("dark")
-                Text("跟随系统").tag("system")
-            } label: {
-                Label("外观", systemImage: "circle.lefthalf.filled")
-            }
-            .pickerStyle(.menu)
-            .accessibilityIdentifier("family.appearance")
-            Toggle(isOn: $amountsHidden) {
-                Label("隐藏明细金额", systemImage: "eye.slash")
-            }
-            .accessibilityIdentifier("family.hideAmounts")
-            if amountsHidden {
-                Text("隐藏首页、账本切换卡及流水明细中的金额。编辑器、图表和预算概览仍显示金额。资产页可单独隐藏。")
-                    .font(.footnote).lineSpacing(3).foregroundStyle(LedgerStyle.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .transition(.ledgerReveal)
-            }
+            DevicePreferences()
             Button("隐私与数据说明", systemImage: "hand.raised") {
                 visibleCode = nil
                 privacy = true
@@ -340,7 +318,6 @@ struct FamilyView: View {
             }
         }
         .listRowSeparator(.hidden)
-        .ledgerMotion(value: amountsHidden)
         .ledgerMotion(.feedback, value: store.needsCredentialSave)
     }
 

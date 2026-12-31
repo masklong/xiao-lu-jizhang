@@ -25,24 +25,24 @@ struct FamilyLedger: App {
             NavigationStack {
                 // 切换身份立即撤下旧内容，后台隐私遮罩始终在动画范围之外。
                 ZStack {
-                    if let session = store.session {
-                        Book(session: session)
-                            .id(session.link?.id)
+                    if store.hasSpace {
+                        Book()
+                            .id(store.visit.id)
                             .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     } else {
                         Welcome()
                             .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     }
                 }
-                .ledgerMotion(.feedback, value: store.session != nil)
+                .ledgerMotion(.feedback, value: store.hasSpace)
             }
             .onChange(of: store.lastSync) { _, date in
-                if date != nil, let session = store.session {
-                    TodoReminders.shared.update(store.todos, space: session.reminderSpace)
+                if date != nil, let space = store.reminderSpace {
+                    TodoReminders.shared.update(store.todos, space: space, visit: store.visit.id)
                 }
             }
-            .onChange(of: store.session, initial: true) { old, new in
-                if new == nil {
+            .onChange(of: store.cloudSession, initial: true) { old, new in
+                if new == nil, store.credentialReadIssue == nil {
                     TodoReminders.shared.update(nil, space: nil)
                 } else if let id = old?.link?.id, new?.personal == true, new?.savedKeys?[id] == nil {
                     TodoReminders.shared.update(nil, space: new?.reminderSpace, removing: [id])

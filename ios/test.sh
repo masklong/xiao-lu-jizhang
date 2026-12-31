@@ -20,75 +20,59 @@ exec "$python" - "$simulator" "$@" <<'PYTHON'
 import hashlib
 import http.client
 import json
+import asyncio
 import os
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 from contextlib import closing
 from uuid import UUID
 
-from backend.server import Handler, make_server
+from fastapi.responses import JSONResponse, Response
+from backend.server import make_server
 
 
-class RecoveryHandler(Handler):
-    """仅供隔离验收的 /probe 路径。普通用例仍调用原处理器。"""
+def add_probes(server):
+    """故障仅在临时 ASGI 入口注入。实际记账仍完整通过生产应用。"""
+    app = server.app
 
-    def do_GET(self):
-        if self.path == "/probe/api/workspace":
-            self.path = "/api/workspace"
-            step = next(self.server.read_steps, "normal")
+    async def probe(scope, receive, send):
+        path = scope["path"]
+        if path == "/probe/reconnect":
+            server.offline.clear()
+            return await Response(status_code=204)(scope, receive, send)
+        if not path.startswith("/probe/api/"):
+            return await app(scope, receive, send)
+        path = path.removeprefix("/probe")
+        scope = dict(scope, path=path, raw_path=path.encode())
+        if path == "/api/create":
+            server.offline.clear()
+            server.read_steps = iter(("slow", "normal", "normal", "unavailable"))
+        if path == "/api/workspace" and scope["method"] == "GET":
+            step = next(server.read_steps, "normal")
             if step == "slow":
-                # 首次请求保持未完成，等待设备取消，最多等待十秒。
-                with self.connection:
-                    self.connection.settimeout(10)
-                    try:
-                        self.connection.recv(1)
-                    except OSError:
+                async with asyncio.timeout(10):
+                    while (await receive())["type"] != "http.disconnect":
                         pass
                 return
             if step == "unavailable":
-                self.server.offline.set()
-            if self.server.offline.is_set():
-                data = json.dumps({"error": "数据库暂时不可用"}).encode()
-                self.send_response(503)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-                return
-        return super().do_GET()
+                server.offline.set()
+            if server.offline.is_set():
+                return await JSONResponse({"error": "数据库暂时不可用"}, 503)(scope, receive, send)
 
-    def do_POST(self):
-        # 回到前台可能触发多次状态变化。网络故障持续到测试显式恢复。
-        if self.path == "/probe/reconnect":
-            self.server.offline.clear()
-            self.send_response(204)
-            self.end_headers()
-            return
-        self.probe = self.path.startswith("/probe/api/")
-        if self.probe:
-            self.path = self.path.removeprefix("/probe")
-        try:
-            super().do_POST()
-        except ConnectionAbortedError:
-            if not self.probe:
-                raise
+        async def delayed(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                # 提交成功后故意截断响应，使客户端只能通过只读回查确认结果。
+                await asyncio.sleep(4)
+                await send(message)
+                raise ConnectionAbortedError()
+            await send(message)
 
-    def read_body(self):
-        body = super().read_body()
-        if getattr(self, "probe", False) and self.path == "/api/create":
-            self.server.offline.clear()
-            self.server.read_steps = iter(("slow", "normal", "normal", "unavailable"))
-        return body
+        lost = path == "/api/workspace/entries" and scope["method"] == "POST"
+        await app(scope, receive, delayed if lost else send)
 
-    def send_response(self, code, message=None):
-        if getattr(self, "probe", False) and self.path == "/api/workspace/entries" and code == 200:
-            # 原写事务已提交，模拟延迟后响应丢失，不伪造成功数据。
-            time.sleep(4)
-            raise ConnectionAbortedError()
-        return super().send_response(code, message)
+    server.server.config.app = probe
 
 
 if not hasattr(hashlib, "scrypt"):
@@ -101,7 +85,7 @@ with tempfile.TemporaryDirectory() as folder:
     with make_server("127.0.0.1", 0) as server:
         server.offline = threading.Event()
         server.read_steps = iter(())
-        server.RequestHandlerClass = RecoveryHandler
+        add_probes(server)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:

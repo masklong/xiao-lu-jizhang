@@ -157,7 +157,7 @@ struct SyncFailureNotice: View {
         VStack(spacing: 0) {
             if store.refreshFailed, let date = store.lastSync {
                 HStack {
-                    Text("更新失败 · 上次同步 " + date.formatted(date: .abbreviated, time: .shortened))
+                    Text((store.isLocal ? "读取失败 · 上次读取 " : "更新失败 · 上次同步 ") + date.formatted(date: .abbreviated, time: .shortened))
                         .font(.footnote).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("重试") { Task { await store.refresh() } }

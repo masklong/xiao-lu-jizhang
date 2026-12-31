@@ -342,6 +342,42 @@ final class StoreTests: XCTestCase {
         }
     }
 
+    // 即使回到相同的云端身份，也不能接收切换到本机前发出的响应。
+    func testCloudResponseAfterLocalRoundTripCannotPublishOrRevoke() async throws {
+        let directory = URL.applicationSupportDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let spaces = SpaceStore(preferences: try XCTUnwrap(UserDefaults(suiteName: suite)),
+                                local: LocalLedgerRepository(directory: directory))
+        let original = try owner()
+        for status in [200, 401] {
+            var change: () async throws -> Void = {}
+            let store = Store(spaces: spaces, load: { original }, save: { _ in XCTFail("旧响应不能改写凭据") }) { request in
+                try await change()
+                if status == 401 { return try self.response(request, ["error": "失效"], status: 401) }
+                return try self.response(request, self.workspace([self.record()]))
+            }
+            change = { [weak store] in
+                guard let store else { return XCTFail() }
+                try await store.useLocal()
+                try await store.syncWorkspace()
+                XCTAssertTrue(store.entries.isEmpty)
+                store.useCloud()
+            }
+            do {
+                try await store.syncWorkspace()
+                XCTFail("旧访问的响应必须作废")
+            } catch is CancellationError {}
+            XCTAssertEqual(store.session, original)
+            XCTAssertNil(store.snapshot)
+            XCTAssertNil(store.lastSync)
+            XCTAssertFalse(store.refreshFailed)
+        }
+    }
+
     func testTimeoutDoesNotReplayMutation() async throws {
         var calls = 0
         var data = try JSONEncoder().encode(owner())

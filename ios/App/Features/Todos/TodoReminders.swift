@@ -34,7 +34,7 @@ struct TodoReminder: Equatable {
 
     var request: UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        content.title = title
+        content.title = identifier.hasPrefix("todo/local/") ? "本机待办提醒" : title
         // 锁屏只展示事项和到期日，切换金额隐私设置时也不会留下旧金额。
         content.body = "到期日 " + due + "，轻点查看待办。"
         content.sound = .default
@@ -51,7 +51,13 @@ final class TodoReminders: NSObject, ObservableObject, UNUserNotificationCenterD
     private let center = UNUserNotificationCenter.current()
     private var work: Task<Void, Never>?
     @Published var destination: String?
-    @Published private(set) var message: String?
+    // 授权是整台设备的设置，安排错误只展示给发起安排的那次访问。
+    @Published private var notice: (visit: UUID, text: String)?
+
+    func message(for visit: UUID) -> String? {
+        notice?.visit == visit ? notice?.text : nil
+    }
+
     @Published private(set) var denied = false
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -70,37 +76,48 @@ final class TodoReminders: NSObject, ObservableObject, UNUserNotificationCenterD
         }
     }
 
-    func authorize() async {
+    func authorize(for store: Store) async {
+        let expected = store.visit
         do {
             _ = try await center.requestAuthorization(options: [.alert, .sound])
         } catch {
-            message = "无法申请通知权限，请在系统设置中检查。"
+            guard expected == store.visit else { return }
+            notice = (expected.id, "无法申请通知权限，请在系统设置中检查。")
+            return
         }
+        guard expected == store.visit else { return }
+        update(store.todos, space: store.reminderSpace, visit: expected.id)
     }
 
-    func update(_ todos: TodoCollection?, space: String?, removing: Set<String> = []) {
+    @discardableResult
+    func update(_ todos: TodoCollection?, space: String?, visit: UUID? = nil,
+                removing: Set<String> = []) -> Task<Void, Never> {
         let previous = work
-        work = Task {
+        let next = Task {
             await previous?.value
-            await reconcile(todos, space: space, removing: removing)
+            await reconcile(todos, space: space, visit: visit, removing: removing)
         }
+        work = next
+        return next
     }
 
-    private func reconcile(_ todos: TodoCollection?, space: String?, removing: Set<String>) async {
+    private func reconcile(_ todos: TodoCollection?, space: String?, visit: UUID?, removing: Set<String>) async {
         let pending = await center.pendingNotificationRequests()
         let delivered = await center.deliveredNotifications()
         func removed(_ id: String) -> Bool {
-            id.hasPrefix("todo/") && (space == nil || removing.contains(where: { id.hasPrefix("todo/" + $0 + "/") }))
+            guard id.hasPrefix("todo/") else { return false }
+            if space == nil { return !id.hasPrefix("todo/local/") }
+            return removing.contains { id.hasPrefix("todo/" + $0 + "/") }
         }
         let expired = pending.map(\.identifier).filter(removed)
         center.removePendingNotificationRequests(withIdentifiers: expired)
         center.removeDeliveredNotifications(withIdentifiers: delivered.map { $0.request.identifier }.filter(removed))
-        guard let space, let todos else { return }
+        guard let space, let todos, let visit else { return }
         let settings = await center.notificationSettings()
         let allowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
         denied = settings.authorizationStatus == .denied
         let enabled = todos.plans.contains { $0.spec.minute != nil && $0.state == .active }
-        message = !allowed && enabled ? "通知未开启，待办仍会保留在列表中。" : nil
+        notice = !allowed && enabled ? (visit, "通知未开启，待办仍会保留在列表中。") : nil
 
         let prefix = "todo/" + space + "/"
         let now = Date()
@@ -129,7 +146,7 @@ final class TodoReminders: NSObject, ObservableObject, UNUserNotificationCenterD
             do {
                 try await center.add(request)
             } catch {
-                message = "部分提醒安排失败，请下拉刷新重试。"
+                notice = (visit, "部分提醒安排失败，请下拉刷新重试。")
             }
         }
     }

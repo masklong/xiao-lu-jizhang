@@ -107,7 +107,7 @@ struct AnalysisView: View {
                                       bookID: store.currentBook?.id, exact: exact)
             }
             .id([store.currentBook?.id ?? "", report.period.key, unit.rawValue, expense.description])
-            if expense, store.session?.personal != true {
+            if expense, store.shared {
                 MemberBreakdown(report: report, proxy: proxy) { group in
                     detail = ReportDetail(period: report.period, category: nil, expense: true,
                                           bookID: store.currentBook?.id, memberKey: group.id)

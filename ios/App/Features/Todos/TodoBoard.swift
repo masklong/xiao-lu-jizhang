@@ -70,7 +70,7 @@ struct TodoBoard: View {
                 departing.removeAll()
             }
         }
-        .onChange(of: store.todoRollback) { _, change in
+        .onChange(of: store.todoState.rollback) { _, change in
             guard let change else { return }
             let request = change.command.request
             departing[request] = nil
@@ -134,7 +134,7 @@ struct TodoBoard: View {
         let linked = store.retainedEntry(for: item.id)
         let quick = item.due <= today
         let plain = preset == nil && linked == nil
-        let locked = store.todoLocked(item.id) || (store.busy && store.todoQueue.isEmpty)
+        let locked = store.todoLocked(item.id) || (store.busy && store.todoState.queue.isEmpty)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 2) {
                 Button {

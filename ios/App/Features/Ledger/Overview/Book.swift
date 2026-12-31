@@ -27,8 +27,6 @@ struct Book: View {
     @State private var pendingReceipt: LedgerReceipt?
     @State private var startedRead = false
 
-    let session: Session
-
     // 首次任务启动前处于等待态，避免先闪出一次失败提示。后台刷新保留当前页面。
     private enum ReadState { case waiting, slow, ready, retry }
 
@@ -58,10 +56,16 @@ struct Book: View {
             case .retry:
                 VStack(spacing: 18) {
                     LedgerEmptyState(symbol: "arrow.triangle.2.circlepath",
-                                     title: store.initialCancelled ? "已取消读取" : "账本尚未同步",
-                                     message: store.initialCancelled ? "准备好后可以重新加载。" : "请检查网络和记账服务器，再试一次。")
+                                     title: store.initialCancelled ? "已取消读取" : store.readTitle,
+                                     message: store.initialCancelled ? "准备好后可以重新加载。" : store.readGuidance)
                     Button("重新加载") { Task { await store.refresh() } }
                         .ledgerPrimaryButton().accessibilityIdentifier("book.reload")
+                    if store.session != nil {
+                        Button("打开本机账本") {
+                            Task { await store.run { try await store.useLocal() } }
+                        }
+                        .frame(minHeight: 44).accessibilityIdentifier("book.local")
+                    }
                 }
                 .padding(24)
             }
@@ -123,8 +127,11 @@ struct Book: View {
             if state == .active && !family && !store.initialCancelled { Task { await store.refresh() } }
         }
         .sheet(isPresented: $family, onDismiss: {
-            if store.session != nil && !store.initialCancelled { Task { await store.refresh() } }
-        }) { FamilyView(session: session).ledgerSheet() }
+            if store.hasSpace && !store.initialCancelled { Task { await store.refresh() } }
+        }) {
+            if let session = store.session { FamilyView(session: session).ledgerSheet() }
+            else if store.isLocal { LocalSettings().ledgerSheet() }
+        }
         .sheet(item: $monthlyReport) { ReportEntries(detail: $0).ledgerSheet() }
         .sheet(item: $draft, onDismiss: {
             // 等编辑器离场再显示并播报，完整保留两秒阅读时间。
@@ -317,8 +324,7 @@ struct Book: View {
                     .accessibilityIdentifier("book.search")
                 }
                 Button { family = true } label: {
-                    Label(session.personal == true ? "个人设置" : "我的家庭",
-                          systemImage: session.personal == true ? "person.fill" : "person.2.fill")
+                    Label(store.settingsTitle, systemImage: store.settingsSymbol)
                         .labelStyle(.iconOnly).frame(width: 44, height: 44)
                         .background { LedgerGlass(shape: Circle()) }
                 }

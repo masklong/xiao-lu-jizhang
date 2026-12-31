@@ -235,7 +235,7 @@ struct TodoEditor: View {
             }
         } footer: {
             if draft.reminds {
-                Text("按设备本地时间提醒。已过去的提醒时间不会补发，锁屏会显示事项名称。")
+                Text(store.isLocal ? "按设备本地时间提醒，锁屏不显示事项名称。已过去的提醒不会补发。" : "按设备本地时间提醒。已过去的提醒时间不会补发，锁屏会显示事项名称。")
             }
         }
     }
@@ -251,8 +251,7 @@ struct TodoEditor: View {
             await store.runSaving {
                 try await store.submitTodo(command, revision: plan.revision)
                 if command.spec?.minute != nil {
-                    await TodoReminders.shared.authorize()
-                    TodoReminders.shared.update(store.todos, space: store.session?.reminderSpace)
+                    await TodoReminders.shared.authorize(for: store)
                 }
                 dismiss()
             }

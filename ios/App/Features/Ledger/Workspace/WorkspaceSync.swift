@@ -22,7 +22,7 @@ extension Store {
 
     func refresh() async {
         await run {
-            guard session != nil else { return }
+            guard hasSpace else { return }
             if snapshot != nil {
                 do {
                     try await syncWorkspace()
@@ -37,7 +37,8 @@ extension Store {
             ledgerSync.initialCancelled = false
             let read = Task { try await syncWorkspace() }
             ledgerSync.initialRead = read
-            defer { ledgerSync.initialRead = nil }
+            let owner = visit.id
+            defer { if visit.id == owner { ledgerSync.initialRead = nil } }
             try await withTaskCancellationHandler {
                 try await read.value
             } onCancel: {
@@ -52,35 +53,33 @@ extension Store {
         initialRead.cancel()
     }
 
-    // 网络、后台解码与回读之间都可能切换会话。只有仍基于原快照的结果才允许发布。
-    func syncWorkspace(_ path: String = "workspace", _ method: String = "GET", _ body: Data? = nil,
-                       revision: Int? = nil, selecting: String? = nil,
-                       verify: (LedgerWorkspace) throws -> Void = { _ in }) async throws {
+    // 只有仍基于原访问和原快照的结果才能更新页面，切换后连失败状态也要丢弃。
+    func syncWorkspace(_ operation: LedgerOperation = .read, selecting: String? = nil,
+                       verify: LedgerVerification = { _ in }) async throws {
         let previous = snapshot
         let expected = visit
-        let version = previous?.version?.uuidString.lowercased()
-
-        func decode(_ data: Data, against base: WorkspaceSnapshot?) async throws -> WorkspaceSnapshot? {
-            let result = try? await WorkspaceSnapshot.decode(data, previous: base)
-            guard visit == expected, previous === snapshot else { throw CancellationError() }
-            if method == "GET" { try Task.checkCancellation() }
-            return result
-        }
-
+        guard hasSpace else { throw CancellationError() }
         do {
-            let data = try await response(path, method, body, revision: revision, version: version ?? "full")
-            var next = try await decode(data, against: previous)
-            if next == nil, version != nil {
-                // 后续读取无法证明预算属于原复制批次，必须保留待核对请求。
-                if path == "workspace/budgets/copy" { throw SpaceClient.unavailable(method) }
-                let full = try await response("workspace", "GET", version: "full")
-                next = try await decode(full, against: nil)
+            let repository: any LedgerRepository
+            if expected.local {
+                repository = try spaces.localAccess()
+            } else {
+                repository = RemoteLedgerRepository { request, version in
+                    guard self.visit == expected else { throw CancellationError() }
+                    return try await self.response(request.path, request.method, request.body,
+                                                   revision: request.revision, version: version)
+                } isCurrent: {
+                    self.visit == expected && self.snapshot === previous
+                }
             }
-            guard let next else { throw Failure.invalidResponse }
-            try verify(next.value)
+            let next = try await repository.execute(operation, previous: previous, verify: verify)
+            guard visit == expected, previous === snapshot else { throw CancellationError() }
+            if operation.reading { try Task.checkCancellation() }
             try apply(next, selecting: selecting)
         } catch {
-            if method == "GET", previous != nil, previous === snapshot, expected == visit,
+            // 远端撤权会主动结束当前访问，保留明确的 401、410 提示。
+            if expected.local, expected != visit { throw CancellationError() }
+            if operation.reading, expected == visit, previous != nil, previous === snapshot,
                !(error is CancellationError), !Task.isCancelled {
                 ledgerSync.refreshFailed = true
             }
@@ -89,14 +88,14 @@ extension Store {
     }
 
     func apply(_ next: WorkspaceSnapshot, selecting preferred: String? = nil) throws {
-        guard let session else { throw CancellationError() }
+        guard hasSpace else { throw CancellationError() }
         let value = next.value
         if next !== snapshot { ledgerSync.snapshot = next }
         ledgerSync.lastSync = Date()
         ledgerSync.refreshFailed = false
         ledgerSync.initialCancelled = false
 
-        if !todoChecks.isEmpty {
+        if !todoState.checks.isEmpty {
             resolveTodoChecks(in: value)
         }
 
@@ -108,9 +107,9 @@ extension Store {
         }
 
         // 当前账本被家人归档或删除时，回到主账本并清除已经失效的选择。
-        let selection = preferred ?? session.selectedBookID
+        let selection = preferred ?? selectedBookID
         if let selection, let book = value.book(preferred: selection) {
-            let previous = session.selectedBookID ?? value.books.first(where: \.primary)?.id
+            let previous = selectedBookID ?? value.books.first(where: \.primary)?.id
             if book.id != previous {
                 selectBook(book.id)
                 if book.id != selection {

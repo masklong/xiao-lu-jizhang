@@ -73,6 +73,115 @@ final class LedgerFlowTests: XCTestCase {
         XCTAssertTrue(ready.isEnabled, "首页尚未就绪", file: file, line: line)
     }
 
+    // 不读取服务地址。每次使用独立的钥匙串、偏好和目录，强退后重开同一份真库。
+    private func startOnDevice() {
+        continueAfterFailure = false
+        app.launchEnvironment["LEDGER_TEST_SESSION"] = UUID().uuidString
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        capture("本机入口")
+        tap("welcome.local")
+        waitForLedger()
+        XCTAssertTrue(app.buttons["book.manage"].label.contains("本机账本"))
+        amount("spent", "0.00")
+    }
+
+    func testLocalLedgerRelaunch() throws {
+        startOnDevice()
+        addEntry("100", income: true)
+        addEntry("30", income: false)
+        amount("balance", "70.00")
+        app.terminate()
+        app.launch()
+        waitForLedger()
+        amount("balance", "70.00")
+        XCTAssertEqual(entryRows.count, 2)
+        tap("book.stats")
+        XCTAssertTrue(app.descendants(matching: .any)["stats.expense.餐饮"].waitForExistence(timeout: 5))
+        tap("book.details")
+        tap("book.family")
+        XCTAssertTrue(app.navigationBars["本机设置"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["settings.excel"].exists)
+        tap("space.cloud")
+        tap("welcome.local")
+        waitForLedger()
+        amount("balance", "70.00")
+    }
+
+    func testLocalAccountsAndBudget() {
+        startOnDevice()
+        tap("book.assets")
+        tap("assets.add")
+        fill("account.name", "Cash")
+        fill("account.opening", "200")
+        tap("account.save")
+        amount("assets.net", "200.00")
+        tap("book.details")
+        tap("book.manage")
+        tap("books.add")
+        tap("books.icon.旅行")
+        tap("books.save")
+        let trip = row("books.choose.", named: "旅行账本")
+        XCTAssertTrue(trip.waitForExistence(timeout: 6))
+        trip.tap()
+        addEntry("27.50", income: false)
+        amount("spent", "27.50")
+        tap("book.budget")
+        tap("budget.total")
+        fill("budget.amount", "100")
+        tap("budget.save")
+        amount("budget.remaining", "72.50")
+        app.terminate()
+        app.launch()
+        waitForLedger()
+        XCTAssertTrue(app.buttons["book.manage"].label.contains("旅行账本"))
+        amount("spent", "27.50")
+    }
+
+    func testLocalLargeTextAndDarkSettings() {
+        app.launchArguments = ["-ledger.appearance", "dark", "-UIPreferredContentSizeCategoryName",
+                               "UICTContentSizeCategoryAccessibilityM"]
+        startOnDevice()
+        tap("book.family")
+        XCTAssertTrue(app.buttons["space.cloud"].waitForExistence(timeout: 8))
+        capture("深色大字本机设置")
+        if !app.buttons["local.restore"].isHittable { app.swipeUp() }
+        tap("local.restore")
+        XCTAssertTrue(app.buttons["backup.select"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["backup.restore"].isEnabled)
+        capture("深色大字恢复入口")
+    }
+
+    func testLocalBackupDialogs() {
+        startOnDevice()
+        tap("book.family")
+        XCTAssertTrue(app.buttons["local.export"].waitForExistence(timeout: 6))
+        capture("本机设置")
+        tap("local.export")
+        let secret = UUID().uuidString.prefix(10).lowercased()
+        for name in ["backup.password", "backup.repeat"] {
+            let field = app.secureTextFields[name]
+            XCTAssertTrue(field.waitForExistence(timeout: 6))
+            field.tap()
+            field.typeText(secret)
+        }
+        tap("backup.export")
+        let panel = app.buttons.matching(NSPredicate(format: "label IN %@",
+            ["取消", "Cancel", "关闭", "Close", "移动", "Move", "存储", "Save", "保存", "打开", "Open"])).firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 8))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+        start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.94)))
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+        tap("local.restore")
+        XCTAssertFalse(app.buttons["backup.restore"].isEnabled)
+        tap("backup.select")
+        XCTAssertTrue(panel.waitForExistence(timeout: 8))
+        panel.tap()
+        XCTAssertTrue(app.buttons["backup.select"].wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
     func testPersonalLogin() throws {
         _ = try launchLocal()
         let username = "Lin" + UUID().uuidString.prefix(6)
@@ -92,7 +201,11 @@ final class LedgerFlowTests: XCTestCase {
             // 新版 iOS 首次登录会询问是否保存密码，不把临时测试账号存入系统。
             let later = app.buttons.matching(NSPredicate(format: "label IN %@", ["以后", "Not Now"])).firstMatch
             if later.waitForExistence(timeout: 2) { later.tap() }
-            if first { addEntry("6.30", income: false) }
+            if first {
+                // 密码建议弹层消失后，系统才将触控交还给底栏。
+                XCTAssertTrue(app.buttons["book.add"].wait(for: \.isHittable, toEqual: true, timeout: 6))
+                addEntry("6.30", income: false)
+            }
             amount("spent", "6.30")
             tap("book.family")
             XCTAssertTrue(app.navigationBars["个人设置"].waitForExistence(timeout: 6))
@@ -115,6 +228,27 @@ final class LedgerFlowTests: XCTestCase {
         let later = app.buttons.matching(NSPredicate(format: "label IN %@", ["以后", "Not Now"])).firstMatch
         if later.waitForExistence(timeout: 2) { later.tap() }
         return server
+    }
+
+    func testSwitchBetweenPersonalAndLocal() throws {
+        _ = try registerPersonal()
+        tap("book.family")
+        tap("space.local")
+        waitForLedger()
+        XCTAssertTrue(app.buttons["book.manage"].label.contains("本机账本"))
+        addEntry("16.20", income: false)
+        amount("spent", "16.20")
+        tap("book.family")
+        tap("space.cloud")
+        waitForLedger()
+        XCTAssertTrue(app.buttons["book.manage"].label.contains("个人账本"))
+        amount("spent", "0.00")
+        tap("book.family")
+        tap("family.leave")
+        tap("确认退出")
+        tap("welcome.local")
+        waitForLedger()
+        amount("spent", "16.20")
     }
 
     func testLinkedInvitation() async throws {
@@ -505,7 +639,11 @@ final class LedgerFlowTests: XCTestCase {
         amount("spent", "18.20")
         tap("book.stats")
         tap("analysis.income")
-        XCTAssertTrue(app.buttons["analysis.add"].waitForExistence(timeout: 4))
+        let addIncome = app.buttons["analysis.add"]
+        XCTAssertTrue(addIncome.waitForExistence(timeout: 4))
+        // 小屏的空图表操作位于滚动区末尾，先滚出悬浮记账栏的遮挡范围。
+        if addIncome.frame.maxY >= app.buttons["book.add"].frame.minY { app.swipeUp() }
+        XCTAssertTrue(addIncome.wait(for: \.isHittable, toEqual: true, timeout: 4))
         capture("空图表")
         tap("analysis.add")
         XCTAssertTrue(app.buttons["category.工资"].waitForExistence(timeout: 5))
@@ -586,6 +724,15 @@ final class LedgerFlowTests: XCTestCase {
     func testTodoQuarterlyPayment() throws {
         try createHome()
         tap("session.later")
+        quarterlyPayment()
+    }
+
+    func testLocalQuarterlyPayment() {
+        startOnDevice()
+        quarterlyPayment()
+    }
+
+    private func quarterlyPayment() {
         tap("book.todos")
         tap("todo.add")
         tap("todo.repeat")
@@ -775,7 +922,12 @@ final class LedgerFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["管理账本"].waitForExistence(timeout: 5))
         capture("长按查看账本")
         tap("管理账本")
-        tap("books.done")
+        // 等待上下文菜单退出和账本面板呈现完成，避免点到转场中的完成按钮。
+        let done = app.buttons["books.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertTrue(done.isHittable)
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
         tap("book.add")
         fill("editor.amount", "0")
         let reason = app.staticTexts["editor.amountError"]

@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import secrets
 import sqlite3
@@ -6,6 +7,7 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stderr
+from http.client import HTTPConnection
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -107,6 +109,24 @@ class LedgerTest(LedgerHTTPTestCase):
                         dict(date="2026-02-29"), dict(kind="x"), dict(category=" "),
                         dict(note="字" * 501), dict(amount=10**12), dict(id="无效标识")]:
             self.call("POST", "entries", dict(self.item, **changes), token, 400)
+
+    def test_fastapi_body_limits_and_object_contract(self):
+        # 对象以外的 JSON、非整数金额和超限正文都应在落库前拒绝。
+        token = self.call("POST", "create", {"name": "甲"})["token"]
+        for body in (None, [self.item], "内容", dict(self.item, amount="300")):
+            self.call("POST", "entries", body, token, 400)
+        self.assertEqual(self.call("GET", "entries", token=token), [])
+        for path, size in [("entries", 16385), ("excel/import", 8 * 1024 * 1024 + 1)]:
+            with closing(HTTPConnection(*self.app.server_address, timeout=3)) as client:
+                # 只发送声明长度，验证在读取大文件之前就能返回。
+                client.putrequest("POST", "/api/" + path)
+                client.putheader("Content-Length", size)
+                client.endheaders()
+                response = client.getresponse()
+                self.assertEqual(response.status, 413)
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                self.assertEqual(json.load(response), {"error": "请求长度无效"})
+        self.assertEqual(self.call("GET", "health"), {"status": "ok"})
 
     def test_conflicts_and_replay(self):
         token = self.call("POST", "create", {"name": "甲"})["token"]
@@ -211,11 +231,13 @@ class LedgerTest(LedgerHTTPTestCase):
         self.assertFalse(os.path.exists(self.app.path))
 
     def test_failed_request_cleanup(self):
-        # 线程启动失败时释放并发配额。成功启动后由工作线程自行释放。
+        # 工作线程提交失败和超出配额时，后续请求仍能正常处理。
         self.app.workers = threading.BoundedSemaphore(1)
-        with patch.object(server.ThreadingHTTPServer, "process_request", side_effect=RuntimeError):
-            with self.assertRaises(RuntimeError):
-                self.app.process_request(None, None)
+        with patch.object(server, "run_in_threadpool", side_effect=RuntimeError):
+            self.call("GET", "health", expect=500)
+        with self.app.workers:
+            self.call("GET", "health", expect=503)
+        self.assertEqual(self.call("GET", "health"), {"status": "ok"})
         self.assertTrue(self.app.workers.acquire(blocking=False))
         self.app.workers.release()
 

@@ -29,11 +29,18 @@ if server.scheme != "https" or not server.hostname or server.username is not Non
 if info.get("LedgerTesting") not in (None, "", "NO"):
     sys.exit("发行版不允许启用测试模式")
 
+if not (app / "GRDB-LICENSE.txt").is_file():
+    sys.exit("应用包缺少 GRDB 许可")
+if not any(item.get("UTTypeIdentifier") == "com.masklong.xiaolu.backup"
+           and "xiaolu" in item.get("UTTypeTagSpecification", {}).get("public.filename-extension", [])
+           for item in info.get("UTExportedTypeDeclarations", [])):
+    sys.exit("应用包缺少 .xiaolu 备份文件类型")
+
 # 只核对项目已使用的偏好存储声明，其他隐私项仍需按每次发版的数据流复核。
 privacy = plistlib.loads((app / "PrivacyInfo.xcprivacy").read_bytes())
 if not any(item["NSPrivacyAccessedAPIType"] == "NSPrivacyAccessedAPICategoryUserDefaults"
            and "CA92.1" in item["NSPrivacyAccessedAPITypeReasons"]
            for item in privacy["NSPrivacyAccessedAPITypes"]):
     sys.exit("应用包缺少本机偏好存储的用途声明")
-print("通过 Core 独立编译、发行地址、测试开关和偏好存储声明检查")
+print("通过 Core 独立编译、发行地址、测试开关、GRDB 许可、备份文件类型和偏好存储声明检查")
 PY

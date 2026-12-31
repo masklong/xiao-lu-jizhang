@@ -3,14 +3,19 @@ import Security
 
 // 沿用历史钥匙串标识，升级和空间切换都使用同一份设备会话。
 enum Vault {
-    private static var account: String {
+    // UI 测试传入稳定 ID 以便冷启动；单测宿主也不能读取日常调试凭据。
+    static let testScope: UUID? = {
         #if DEBUG && targetEnvironment(simulator)
-        // 每轮界面测试独占登录凭据，同一轮重启仍读取同一会话。
-        if let value = ProcessInfo.processInfo.environment["LEDGER_TEST_SESSION"],
-           let testID = UUID(uuidString: value) {
-            return "session." + testID.uuidString
+        if let value = ProcessInfo.processInfo.environment["LEDGER_TEST_SESSION"] {
+            return UUID(uuidString: value) ?? UUID()
         }
+        if Bundle.main.object(forInfoDictionaryKey: "LedgerTesting") as? String == "YES" { return UUID() }
         #endif
+        return nil
+    }()
+
+    private static var account: String {
+        if let testScope { return "session." + testScope.uuidString }
         return "session"
     }
 

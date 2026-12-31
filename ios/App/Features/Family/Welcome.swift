@@ -72,6 +72,7 @@ struct Welcome: View {
     private enum Field { case name, code, server, username, password }
 
     @EnvironmentObject private var store: Store
+    @ObservedObject private var reminders = TodoReminders.shared
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var mode = AccessMode.personal
     @State private var address = Self.initialServer
@@ -85,6 +86,7 @@ struct Welcome: View {
     @State private var approvedServer: URL?
     @State private var addressIssue: String?
     @State private var privacy = false
+    @State private var restore = false
     @FocusState private var focus: Field?
 
     // 在 Xcode 直接运行测试时，不允许 UI 测试写入日常调试库。
@@ -144,7 +146,22 @@ struct Welcome: View {
         ScrollView {
             VStack(alignment: .leading, spacing: focus == nil ? 22 : 12) {
                 // 小屏键盘弹起后给昵称、访问码和目标地址留出空间。
-                if focus == nil { header }
+                if focus == nil {
+                    header
+                    VStack(spacing: 8) {
+                        Button {
+                            Task { await store.run { try await store.useLocal() } }
+                        } label: {
+                            Label(store.spaces.hasLocal ? "打开本机账本" : "开始本地记账", systemImage: "iphone")
+                                .font(.headline).frame(maxWidth: .infinity)
+                        }
+                        .ledgerPrimaryButton()
+                        .accessibilityIdentifier("welcome.local")
+                        Text("无需登录，数据仅保存在本机。卸载或丢失设备前请先导出加密备份。")
+                            .font(.footnote).foregroundStyle(LedgerStyle.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 modeSelector
                     .onChange(of: mode) { _, _ in
                         focus = nil
@@ -181,6 +198,20 @@ struct Welcome: View {
             if focus != nil { actions }
         }
         .disabled(store.busy)
+        .onChange(of: reminders.destination, initial: true) { _, id in
+            // 退出云端后点击本机通知，仍可在未登录状态进入原计划。
+            guard let id, id.hasPrefix("todo/local/"), !store.hasSpace, !restore else { return }
+            Task {
+                await store.run {
+                    do {
+                        try await store.followReminder("local")
+                    } catch {
+                        if reminders.destination == id { reminders.destination = nil }
+                        throw error
+                    }
+                }
+            }
+        }
         .onChange(of: focus) { old, _ in
             if old == .server { validateAddress() }
         }
@@ -200,6 +231,9 @@ struct Welcome: View {
         }
         .ledgerScene()
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $restore) {
+            NavigationStack { LocalBackupView(restoring: true) }.ledgerSheet()
+        }
         .sheet(isPresented: $privacy) { PrivacyView().ledgerSheet() }
     }
 
@@ -211,7 +245,7 @@ struct Welcome: View {
     private var header: some View {
         VStack(spacing: 8) {
             BookCover(symbol: "house.fill")
-                .frame(width: typeSize.isAccessibilitySize ? 82 : 112)
+                .frame(width: typeSize.isAccessibilitySize ? 58 : 76)
                 .padding(.bottom, 10)
             Text("小鹿记账")
                 .font(.largeTitle.bold())
@@ -251,6 +285,9 @@ struct Welcome: View {
                     .accessibilityIdentifier("welcome.register")
                     .frame(minHeight: 44)
                 }
+                Button("从本机备份恢复", systemImage: "arrow.counterclockwise") { restore = true }
+                    .font(.footnote.weight(.medium)).frame(minHeight: 44)
+                    .accessibilityIdentifier("welcome.restore")
                 let row = typeSize.ledgerRow(spacing: 16)
                 row {
                     Button { privacy = true } label: {
@@ -463,6 +500,9 @@ struct PrivacyView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
+                    topic("本机账本", icon: "iphone",
+                          "本机账目和待办保存在此设备，应用不会自动上传或合并。登录、退出和注销云端账号都不会删除本机账本。",
+                          "账本目录排除系统备份。卸载应用或丢失设备可能导致数据无法找回。请主动导出加密备份，单独保管口令。")
                     topic("谁能看到账目", icon: "person.2.fill",
                           "个人账本保存在记账服务器，仅本人可访问。家庭账本与个人账本分开保存。",
                           "家庭成员可以查看和修改家庭账本内的收支、预算和账户余额。",
@@ -475,8 +515,8 @@ struct PrivacyView: View {
                           "创建者须先移除其他成员。注销后，整个家庭账本会从在线数据库中删除。",
                           "历史备份由家庭服务器管理员管理。如需清理备份，请联系提供服务器地址的家人。")
                     topic("数据用途", icon: "hand.raised.fill",
-                          "分类和账户类型可使用相册图片，只同步裁切后的缩略图。Excel 文件含图标、完整金额和备注，导入时会上传至当前记账服务器。导入家庭后，全体成员均可查看。",
-                          "登录与记账数据仅发送到指定服务器。不接入广告或第三方统计，也不读取银行卡、通讯录或位置。")
+                          "分类和账户类型可使用相册图片，云端空间只同步裁切后的缩略图。Excel 文件含图标、完整金额和备注，导入时会上传至当前记账服务器。导入家庭后，全体成员均可查看。",
+                          "云端登录与云端记账数据仅发送到指定服务器。不接入广告或第三方统计，也不读取银行卡、通讯录或位置。")
                 }
                 .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)

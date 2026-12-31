@@ -77,11 +77,8 @@ extension Store {
 
     func changeCatalog(scope: String, previous: String, path: String, artwork: CatalogArtwork? = nil) async throws {
         guard snapshot?.version != nil else { throw Failure("请先升级记账服务并刷新账本") }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .withoutEscapingSlashes
-        let body = try encoder.encode(["scope": scope, "previous": previous, "path": path, "icon": artwork?.raw ?? ""])
         do {
-            try await syncWorkspace("workspace/catalog", "POST", body) { next in
+            try await syncWorkspace(.catalog(scope: scope, previous: previous, path: path, artwork: artwork)) { next in
                 let choices = next.choices(scope)
                 guard path.isEmpty || (choices.contains(path) && next.catalogIcons?[scope]?[path] == artwork),
                       path == previous || !choices.contains(previous) else { throw Failure.invalidResponse }

@@ -185,28 +185,25 @@ struct TodoView: View {
 
     @ViewBuilder private var notices: some View {
         if store.refreshFailed { SyncFailureNotice() }
-        if let message = reminders.message {
+        if let message = reminders.message(for: store.visit.id) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(message).font(.footnote)
                 if reminders.denied, let url = URL(string: UIApplication.openNotificationSettingsURLString) {
                     Link("打开通知设置", destination: url)
                 } else {
                     Button("开启通知") {
-                        Task {
-                            await reminders.authorize()
-                            reminders.update(store.todos, space: store.session?.reminderSpace)
-                        }
+                        Task { await reminders.authorize(for: store) }
                     }
                 }
             }.padding(14).ledgerPanel()
         }
-        if !store.todoChecks.isEmpty {
-            Button("有 \(store.todoChecks.count) 项结果待核对，点此刷新") {
+        if !store.todoState.checks.isEmpty {
+            Button("有 \(store.todoState.checks.count) 项结果待核对，点此刷新") {
                 Task { await store.refresh() }
             }.foregroundStyle(LedgerStyle.tangerine)
         }
-        if let notice = store.todoNotice {
-            Button(notice + "  知道了") { store.todoNotice = nil }.font(.footnote)
+        if let notice = store.todoState.notice {
+            Button(notice + "  知道了") { store.todoState.notice = nil }.font(.footnote)
         }
     }
 
@@ -223,7 +220,7 @@ struct TodoView: View {
 
     @ViewBuilder private func feedback(_ command: TodoCommand) -> some View {
         let result = store.todos.results.first { $0.request == command.request }
-        let waiting = store.todoQueue.contains { $0.command.request == command.request }
+        let waiting = store.todoState.queue.contains { $0.command.request == command.request }
         if let result {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
@@ -308,7 +305,7 @@ struct TodoView: View {
                         undoButton(result)
                     }
                     Text("到期日 " + result.due)
-                    if store.todoQueue.contains(where: { $0.command.request == result.request }) {
+                    if store.todoState.queue.contains(where: { $0.command.request == result.request }) {
                         Text("正在同步").foregroundStyle(LedgerStyle.secondary)
                     } else {
                         let verb = result.action == .skip ? "跳过" : "完成"
@@ -413,28 +410,26 @@ struct TodoNavigation: ViewModifier {
     }
 
     private var available: String? {
-        guard phase == .active, store.hasLoadedEntries, !store.busy, !blocked, route == nil else { return nil }
-        return reminders.destination
+        guard phase == .active, !store.busy, !blocked, route == nil,
+              let id = reminders.destination, let space = store.reminderSpace else { return nil }
+        // 上次打开的云端空间断网时，本机提醒仍可直接进入独立账本。
+        return store.hasLoadedEntries || !id.hasPrefix("todo/" + space + "/") ? id : nil
     }
 
     private func open(_ id: String) {
-        guard let session = store.session else { return }
+        guard let space = store.reminderSpace else { return }
         let parts = id.split(separator: "/").map(String.init)
         guard parts.count == 4, TodoSpec.validDay(parts[3]) else { reminders.destination = nil; return }
-        if parts[1] != session.reminderSpace {
+        if parts[1] != space {
             Task {
                 await store.run {
                     do {
-                        if session.link != nil { try store.returnToPersonal() }
-                        if parts[1] != "home" {
-                            try await store.loadFamily()
-                            guard let family = store.family?.links?.first(where: { $0.id == parts[1] }) else {
-                                throw Failure("该家庭已不可用，请核对家庭列表。")
-                            }
-                            try store.switchFamily(family)
-                        }
+                        guard reminders.destination == id else { return }
+                        try await store.followReminder(parts[1])
+                        // 跨家庭需要先读取成员列表，期间新页面的首次刷新可能因互斥而跳过。
+                        if !store.hasLoadedEntries { try await store.syncWorkspace() }
                     } catch {
-                        reminders.destination = nil
+                        if reminders.destination == id { reminders.destination = nil }
                         throw error
                     }
                 }

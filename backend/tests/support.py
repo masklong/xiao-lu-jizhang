@@ -20,7 +20,7 @@ class LedgerHTTPTestCase(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.app = server.make_server("127.0.0.1", 0)
-        threading.Thread(target=self.app.serve_forever, args=(0.02,), daemon=True).start()
+        threading.Thread(target=self.app.serve_forever, daemon=True).start()
         self.addCleanup(self.app.server_close)
         self.addCleanup(self.app.shutdown)
         self.item = dict(id=str(uuid4()).upper(), amount=2180, kind="expense",

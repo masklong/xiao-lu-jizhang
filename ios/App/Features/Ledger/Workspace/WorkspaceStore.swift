@@ -7,7 +7,7 @@ extension Store {
     var accounts: [LedgerAccount] { workspace?.accounts ?? [] }
     var movements: [LedgerMovement] { workspace?.movements ?? [] }
     var allEntries: [Entry] { workspace?.entries ?? [] }
-    var currentBook: LedgerBook? { workspace?.book(preferred: session?.selectedBookID) }
+    var currentBook: LedgerBook? { workspace?.book(preferred: selectedBookID) }
 
     var entriesByBook: [String?: [Entry]] { snapshot?.entriesByBook ?? [:] }
     var entries: [Entry] { entriesByBook[currentBook?.id] ?? [] }
@@ -28,19 +28,8 @@ extension Store {
         guard UUID(uuidString: value.id) != nil, value.revision >= 0, !deleting || value.revision > 0 else {
             throw Failure("记录标识或版本有误，请刷新后重试")
         }
-        let creating = value.revision == 0
-        // 清除拆分也走专用路径，拒绝旧服务把整笔误写到第一类。
-        var resource = T.path
-        if !deleting, let entry = value as? Entry,
-           entry.splits != nil || snapshot?.entriesByID[entry.id]?.splits != nil {
-            resource = "splits"
-        }
-        let path = "workspace/" + resource + (creating ? "" : "/" + value.id)
-        let method = creating ? "POST" : "PUT"
-        let body = deleting ? nil : try JSONEncoder().encode(value)
         let selection = deleting ? nil : value.selectionAfterSave
-        try await syncWorkspace(path, deleting ? "DELETE" : method, body,
-                                revision: creating ? nil : value.revision, selecting: selection) { next in
+        try await syncWorkspace(.resource(value, deleting: deleting), selecting: selection) { next in
             let saved = next[keyPath: T.collection].first { $0.id == value.id }
             if deleting {
                 guard saved == nil else { throw Failure.invalidResponse }

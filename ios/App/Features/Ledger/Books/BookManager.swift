@@ -25,7 +25,7 @@ struct BookManager: View {
             ScrollView {
                 // 只为可见账本计算月度收支，避免展开归档时同时创建全部卡片。
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    Text("\(LedgerDate.monthTitle(month)) · \(store.session?.personal == true ? "仅自己可见" : "家庭共享")")
+                    Text("\(LedgerDate.monthTitle(month)) · \(store.visibility)")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(LedgerStyle.secondary)
                     shelf(store.books.filter { !$0.archived })

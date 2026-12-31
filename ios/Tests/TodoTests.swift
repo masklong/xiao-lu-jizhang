@@ -41,6 +41,11 @@ final class TodoTests: XCTestCase {
         XCTAssertFalse(trigger.repeats)
         XCTAssertFalse(alert.content.body.contains("900"))
         XCTAssertTrue(alert.identifier.hasSuffix(first.id + "/2028-01-01"))
+        let local = try XCTUnwrap(TodoReminder.upcoming(todos, space: "local", now: now).first?.request)
+        XCTAssertEqual(local.identifier, "todo/local/" + first.id + "/2028-01-01")
+        XCTAssertEqual(local.content.title, "本机待办提醒")
+        XCTAssertFalse(local.content.body.contains(spec.title))
+        XCTAssertFalse(local.content.body.contains("900"))
         later.state = .paused
         todos.plans = [later]
         XCTAssertTrue(TodoReminder.upcoming(todos, space: "home", now: now).isEmpty)
@@ -106,7 +111,7 @@ final class TodoTests: XCTestCase {
 
     private func drain(_ store: Store) async throws {
         for _ in 0..<500 {
-            if store.todoQueue.isEmpty { return }
+            if store.todoState.queue.isEmpty { return }
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTFail("待办队列没有及时结束")
@@ -160,7 +165,7 @@ final class TodoTests: XCTestCase {
         XCTAssertTrue(store.stageTodo(failed, for: third))
         try await drain(store)
         XCTAssertEqual(calls, ["POST", "GET"])
-        XCTAssertEqual(store.todoRollback?.command.request, failed.request)
+        XCTAssertEqual(store.todoState.rollback?.command.request, failed.request)
         XCTAssertFalse(store.displayedTodos.handled.contains(third.id))
         XCTAssertTrue(store.todoLocked(third.id))
         XCTAssertFalse(store.stageTodo(failed, for: third))
