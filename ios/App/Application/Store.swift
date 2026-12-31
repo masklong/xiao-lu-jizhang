@@ -31,6 +31,8 @@ final class Store: ObservableObject {
     var pendingCopies = [String: String]()
     var visit: SpaceVisit { SpaceVisit(id: spaces.visitID, local: isLocal, session: session) }
 
+    private var familyRead = UUID()
+    private var verifiedAt: ContinuousClock.Instant?
     private let client: SpaceClient
 
     init(spaces: SpaceStore = .device, load: () throws -> Session? = Vault.load,
@@ -75,7 +77,7 @@ final class Store: ObservableObject {
     }
 
     // 认证请求使用显式地址，其余请求只访问当前会话绑定的服务器。
-    private func request<Response: Decodable>(_ path: String, _ method: String, _ body: Data? = nil,
+    func request<Response: Decodable>(_ path: String, _ method: String, _ body: Data? = nil,
                                               loginBase: URL? = nil) async throws -> Response {
         let data = try await response(path, method, body, loginBase: loginBase)
         guard let result = try? JSONDecoder().decode(Response.self, from: data) else { throw Failure.invalidResponse }
@@ -91,8 +93,12 @@ final class Store: ObservableObject {
             let data = try await client.data(path, method, body, session: expected.session, loginBase: loginBase,
                                              revision: revision, version: version,
                                              contentType: path.hasPrefix("excel/") ? LedgerExcel.mime : "application/json",
-                                             responseType: path == "excel" ? LedgerExcel.mime : "application/json")
+                                             responseType: path == "excel" ? LedgerExcel.mime : "application/json",
+                                             access: path == "family" ? nil : family?.access?.version)
             guard expected == visit else { throw CancellationError() }
+            if path.hasPrefix("excel") || path.hasPrefix("copies") || path == "todos" {
+                try await confirmAccess(expected)
+            }
             return data
         } catch {
             // 切换空间后，旧请求的失败和撤权通知也不能影响新会话。
@@ -105,6 +111,10 @@ final class Store: ObservableObject {
             if rejection.status == 410, expected.session?.link != nil {
                 try returnToPersonal(removed: true)
                 throw Failure("家庭身份已失效，已返回个人账本")
+            }
+            if rejection.status == 403, shared, family?.access != nil {
+                invalidateAuthorization()
+                throw Failure("权限已变化，请重新核对可用功能。")
             }
             var failure = SpaceClient.failure(rejection.status, path: path, method: method)
             failure.status = rejection.status
@@ -124,7 +134,7 @@ final class Store: ObservableObject {
         guard username.trimmed.validName, (8...128).contains(password.unicodeScalars.count),
               !password.trimmed.isEmpty else { throw Failure("请输入账号和 8 到 128 位密码") }
         try await authenticate(address, register ? "register" : "login",
-                               ["username": username.trimmed, "password": password])
+                               ["username": username.trimmed, "password": password, "device": deviceLabel])
     }
 
     func enter(_ address: String, _ name: String, _ code: String?) async throws {
@@ -149,13 +159,15 @@ final class Store: ObservableObject {
             let token, code, name: String
             let owner: Bool
             let recoveryCode: String?
+            let inviteVersion, recoveryVersion: UUID?
             let personal: Bool?
         }
 
         let base = try Session.apiBase(address)
         let auth: Auth = try await request(path, "POST", JSONEncoder().encode(fields), loginBase: base)
         let next = Session(base: base, token: auth.token, code: auth.code, name: auth.name,
-                           owner: auth.owner, recoveryCode: auth.recoveryCode, personal: auth.personal)
+                           owner: auth.owner, recoveryCode: auth.recoveryCode, personal: auth.personal,
+                           inviteVersion: auth.inviteVersion, recoveryVersion: auth.recoveryVersion)
         let personal = ["login", "register"].contains(path)
         guard next.valid, (auth.personal == true) == personal, auth.owner == (path != "join"),
               (auth.owner && !personal) == (auth.recoveryCode != nil),
@@ -205,6 +217,8 @@ final class Store: ObservableObject {
         spaces.enter(local: local, remember: remember)
         error = nil
         showRecoveryReminder = false
+        familyRead = UUID()
+        verifiedAt = nil
         family = nil
         ledgerSync.initialRead?.cancel()
         ledgerSync = WorkspaceSync()
@@ -243,6 +257,7 @@ final class Store: ObservableObject {
         struct Joined: Decodable {
             let code: String
             let recoveryCode: String?
+            let inviteVersion, recoveryVersion: UUID?
         }
 
         guard session?.personal == true, name.trimmed.validName else { throw Failure("请填写家庭昵称") }
@@ -260,7 +275,8 @@ final class Store: ObservableObject {
             throw Failure.invalidResponse
         }
         try openFamily(link, keys: FamilyKeys(code: access.code, recoveryCode: access.recoveryCode,
-                                             pending: nil, selectedBookID: nil))
+                                             pending: nil, selectedBookID: nil, inviteVersion: access.inviteVersion,
+                                             recoveryVersion: access.recoveryVersion))
     }
 
     func switchFamily(_ link: FamilyLink) throws {
@@ -271,9 +287,11 @@ final class Store: ObservableObject {
     private func openFamily(_ link: FamilyLink, keys: FamilyKeys?) throws {
         guard let current = session, current.personal == true else { throw Failure.invalidResponse }
         var next = Session(base: current.base, token: current.token, code: keys?.code ?? "",
-                           name: link.name, owner: link.owner, recoveryCode: keys?.recoveryCode,
+                           name: link.name, owner: link.owner, recoveryCode: link.owner ? keys?.recoveryCode : nil,
                            link: link, personalName: current.name, personalBook: current.selectedBookID,
-                           savedKeys: current.savedKeys, invitePending: keys?.pending, selectedBookID: keys?.selectedBookID)
+                           savedKeys: current.savedKeys, invitePending: link.owner ? keys?.pending : nil, selectedBookID: keys?.selectedBookID,
+                           inviteVersion: keys?.inviteVersion, recoveryVersion: keys?.recoveryVersion)
+        next.requiresAccess = current.requiresAccess
         next.savedKeys?[link.id] = nil
         guard next.valid else { throw Failure.invalidResponse }
         reset()
@@ -286,10 +304,12 @@ final class Store: ObservableObject {
         var keys = current.savedKeys ?? [:]
         if !removed {
             keys[link.id] = FamilyKeys(code: current.code, recoveryCode: current.recoveryCode,
-                                       pending: current.invitePending, selectedBookID: current.selectedBookID)
+                                       pending: current.invitePending, selectedBookID: current.selectedBookID,
+                                       inviteVersion: current.inviteVersion, recoveryVersion: current.recoveryVersion)
         }
         let next = Session(base: current.base, token: current.token, code: "", name: current.personalName,
-                           owner: true, personal: true, savedKeys: keys, selectedBookID: current.personalBook)
+                           owner: true, personal: true, savedKeys: keys, selectedBookID: current.personalBook,
+                           requiresAccess: current.requiresAccess)
         guard next.valid else { throw Failure.invalidResponse }
         reset()
         try persist(next)
@@ -299,19 +319,59 @@ final class Store: ObservableObject {
 
     func loadFamily() async throws {
         guard var current = session else { throw Failure("请重新登录") }
+        let requestID = UUID()
+        familyRead = requestID
         let info: FamilyInfo = try await request("family", "GET")
-        guard info.belongs(to: current) else { throw Failure.invalidResponse }
-        family = info
-        if current.owner == nil {
+        guard requestID == familyRead else { throw CancellationError() }
+        guard info.belongs(to: current), family?.access == nil || info.access != nil else {
+            throw Failure.invalidResponse
+        }
+        if let old = family?.access, old != info.access {
+            invalidateAuthorization()
+        }
+        if info.access != nil { current.requiresAccess = true }
+        if current.owner != info.owner {
             current.name = info.name
             current.owner = info.owner
-            try persist(current)
+            current.link?.owner = info.owner
+            current.recoveryCode = nil
+            if !info.owner { current.invitePending = nil }
         }
+        if info.owner, let profile = info.profile {
+            if profile.inviteVersion != current.inviteVersion { current.invitePending = true }
+            if profile.recoveryVersion != current.recoveryVersion { current.recoveryCode = nil }
+        }
+        if current != session { try persist(current) }
+        verifiedAt = .now
+        if family != info { family = info }
+    }
+
+    // 断网或长时间挂起时，不让过期的云端授权一直维持可见快照。
+    func expireAccessIfNeeded(now: ContinuousClock.Instant = .now) {
+        guard !isLocal, family?.access != nil, let verifiedAt,
+              now - verifiedAt >= .seconds(60) else { return }
+        invalidateAuthorization()
+    }
+
+    // 已发出的读取可能比撤权更晚抵达。后台解码完成后再次验证，再允许发布。
+    func confirmAccess(_ expected: SpaceVisit) async throws {
+        guard expected == visit else { throw CancellationError() }
+        guard family?.access != nil else { return }
+        try await loadFamily()
+        guard expected == visit else { throw CancellationError() }
+    }
+
+    private func invalidateAuthorization() {
+        if let space = reminderSpace {
+            TodoReminders.shared.update(nil, space: space, removing: [space])
+        }
+        switchSpace(local: false)
     }
 
     func rotateRecovery() async throws {
         struct Recovery: Decodable {
             let recoveryCode: String
+            let recoveryVersion: UUID?
         }
 
         guard var current = session, current.personal != true, current.owner == true else { throw Failure("仅创建人可重置恢复码") }
@@ -321,6 +381,7 @@ final class Store: ObservableObject {
         do {
             let result: Recovery = try await request("recovery", "POST", Data("{}".utf8))
             current.recoveryCode = result.recoveryCode
+            current.recoveryVersion = result.recoveryVersion
             guard current.valid, result.recoveryCode != previous else { throw Failure.invalidResponse }
         } catch {
             guard session?.token == current.token else { throw error }
@@ -329,20 +390,27 @@ final class Store: ObservableObject {
         try persist(current)
     }
 
-    func rotateInvite() async throws {
-        try await updateInvite(removing: nil)
+    func rotateInvite(permissions: Set<Capability>? = nil, revision: UUID? = nil) async throws {
+        try await updateInvite(removing: nil, permissions: permissions, revision: revision)
     }
 
     func removeMember(_ id: String) async throws {
         guard family?.members.contains(where: { $0.id == id && !$0.current && !$0.owner }) == true else {
             throw Failure("未找到可移除的成员，请刷新后重试")
         }
+        if family?.owner == false && allows(.members) {
+            _ = try await response("members/" + id, "DELETE")
+            try await loadFamily()
+            try await syncWorkspace()
+            return
+        }
         try await updateInvite(removing: id)
     }
 
-    private func updateInvite(removing id: String?) async throws {
+    private func updateInvite(removing id: String?, permissions: Set<Capability>? = nil, revision: UUID? = nil) async throws {
         struct Invite: Decodable {
             let code: String
+            let inviteVersion: UUID?
         }
 
         guard var current = session, current.personal != true, current.owner == true else { throw Failure("仅创建人可管理家庭邀请") }
@@ -353,11 +421,14 @@ final class Store: ObservableObject {
             if let id {
                 result = try await request("members/" + id, "DELETE")
             } else {
-                result = try await request("invite", "POST", Data("{}".utf8))
+                struct Scope: Encodable { let permissions: Set<Capability>; let revision: String? }
+                let payload = try permissions.map { try JSONEncoder().encode(Scope(permissions: $0, revision: revision?.uuidString.lowercased())) }
+                result = try await request("invite", "POST", payload ?? Data("{}".utf8))
             }
             guard result.code.isFamilyCode(length: 20), result.code.hasPrefix(current.link?.family ?? String(current.code.prefix(8))),
                   result.code != current.code else { throw Failure.invalidResponse }
             current.code = result.code
+            current.inviteVersion = result.inviteVersion
             current.invitePending = nil
         } catch {
             guard session?.token == current.token else { throw error }
@@ -371,6 +442,7 @@ final class Store: ObservableObject {
         }
         try persist(current)
         if id != nil { try await syncWorkspace() }
+        else if family?.access != nil { try await loadFamily() }
     }
 
     // 注销整家前分别重新核对成员和账目。读回失败时不生成可确认的删除提示。

@@ -141,9 +141,9 @@ struct AnalysisView: View {
                 }
                 .ledgerPrimaryButton()
                 .accessibilityIdentifier("analysis.latest")
-                addEntry.font(.headline).frame(minHeight: 44).foregroundStyle(LedgerStyle.accent)
+                if store.allows(.write) { addEntry.font(.headline).frame(minHeight: 44).foregroundStyle(LedgerStyle.accent) }
             } else {
-                addEntry.ledgerPrimaryButton()
+                if store.allows(.write) { addEntry.ledgerPrimaryButton() }
             }
         }
     }
@@ -502,6 +502,7 @@ struct ReportEntries: View {
     }
 
     private func edit(_ item: Entry) {
+        guard store.canEdit(item) else { return }
         guard let date = LedgerDate.date(item.date), let bookID = item.bookId, bookID == store.currentBook?.id else {
             store.error = "无法读取这笔记录的记账日或账本，请刷新后重试"
             return

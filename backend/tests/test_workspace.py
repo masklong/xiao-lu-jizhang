@@ -478,7 +478,8 @@ class WorkspaceTest(LedgerHTTPTestCase):
             db.execute("INSERT INTO members VALUES (?,?,?)", (identity.digest(self.token), code[:8], "甲"))
             db.execute("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?)", (code[:8], *self.item.values(), "甲"))
             database.upgrade_members(db)
-            db.execute("UPDATE entries SET revision=3")
+            # 此处构造已拥有权威作者 ID 的 v1 数据，验证升级后保留同一成员。
+            db.execute("UPDATE entries SET revision=3,author_id=(SELECT id FROM members)")
             db.execute("INSERT INTO deleted_entries VALUES (?,?)", (code[:8], deleted["id"]))
             db.execute("PRAGMA user_version=1")
         with patch.object(database, "check_schema", side_effect=RuntimeError):
@@ -526,6 +527,6 @@ class WorkspaceTest(LedgerHTTPTestCase):
         database.initialize(path)
         self.assertEqual(self.read(base=data["version"]), change)
         with closing(sqlite3.connect(path)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
             indexes = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
             self.assertTrue({"entries_account", "entries_book", "movements_account", "movements_target"} <= indexes)

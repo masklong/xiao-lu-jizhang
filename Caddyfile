@@ -1,10 +1,10 @@
 {$DOMAIN} {
 	handle /api/* {
-		@excel path_regexp ^/api/(spaces/[0-9a-f-]{36}/)?excel/(preview|import)$
+		@excel path_regexp ^/api/(spaces/[0-9a-f-]{36}/)?(excel/(preview|import)|copies)$
 		request_body @excel {
 			max_size 9MB
 		}
-		@ordinary not path_regexp ^/api/(spaces/[0-9a-f-]{36}/)?excel/(preview|import)$
+		@ordinary not path_regexp ^/api/(spaces/[0-9a-f-]{36}/)?(excel/(preview|import)|copies)$
 		request_body @ordinary {
 			max_size 32KB
 		}

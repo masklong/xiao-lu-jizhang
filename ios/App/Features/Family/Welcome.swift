@@ -285,6 +285,10 @@ struct Welcome: View {
                     .accessibilityIdentifier("welcome.register")
                     .frame(minHeight: 44)
                 }
+                if mode == .personal && !registering {
+                    NavigationLink("使用个人恢复密钥重设密码") { SecretEditor(mode: .reset(address)) }
+                        .font(.footnote).frame(minHeight: 44)
+                }
                 Button("从本机备份恢复", systemImage: "arrow.counterclockwise") { restore = true }
                     .font(.footnote.weight(.medium)).frame(minHeight: 44)
                     .accessibilityIdentifier("welcome.restore")
@@ -505,17 +509,17 @@ struct PrivacyView: View {
                           "账本目录排除系统备份。卸载应用或丢失设备可能导致数据无法找回。请主动导出加密备份，单独保管口令。")
                     topic("谁能看到账目", icon: "person.2.fill",
                           "个人账本保存在记账服务器，仅本人可访问。家庭账本与个人账本分开保存。",
-                          "家庭成员可以查看和修改家庭账本内的收支、预算和账户余额。",
+                          "家庭成员按授权查看和修改家庭账目。仅在你确认复制后，所选本机账本的内容才会发送至目标空间。",
                           "请只连接可信服务器，备注里不要写密码、卡号等敏感信息。")
                     topic("设备与邀请", icon: "key.fill",
-                          "登录凭据保存在这台设备的钥匙串中。只有创建者可以在家庭页分享邀请码、移除成员或更新恢复码。",
+                          "登录凭据保存在这台设备的钥匙串中。创建者可授权管理成员，分享邀请和更新恢复码仅限创建者。",
                           "恢复码代表管理权限，请单独保管。")
                     topic("退出与删除", icon: "rectangle.portrait.and.arrow.right",
-                          "退出只清除本机登录。成员注销后失去访问权限，历史流水和备注保留，昵称会隐藏。",
+                          "退出注销当前设备会话。成员注销后失去访问权限，历史流水和备注保留，昵称会隐藏。",
                           "创建者须先移除其他成员。注销后，整个家庭账本会从在线数据库中删除。",
                           "历史备份由家庭服务器管理员管理。如需清理备份，请联系提供服务器地址的家人。")
                     topic("数据用途", icon: "hand.raised.fill",
-                          "分类和账户类型可使用相册图片，云端空间只同步裁切后的缩略图。Excel 文件含图标、完整金额和备注，导入时会上传至当前记账服务器。导入家庭后，全体成员均可查看。",
+                          "分类和账户类型可使用相册图片，云端空间只同步裁切后的缩略图。Excel 文件含图标、完整金额和备注，导入时会上传至当前记账服务器。导入家庭后，获财务授权的成员可查看。",
                           "云端登录与云端记账数据仅发送到指定服务器。不接入广告或第三方统计，也不读取银行卡、通讯录或位置。")
                 }
                 .padding(18)

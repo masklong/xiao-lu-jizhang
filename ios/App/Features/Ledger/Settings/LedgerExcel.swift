@@ -58,6 +58,7 @@ extension Store {
             let next = try await WorkspaceSnapshot.decode(data, previous: nil)
             guard visit == expected else { throw CancellationError() }
             guard next.version != nil, next.version != preview.version else { throw Failure.invalidResponse }
+            try await confirmAccess(expected)
             try apply(next)
         } catch let failure as Failure where failure.uncertainWrite && expected == visit {
             try await syncWorkspace()

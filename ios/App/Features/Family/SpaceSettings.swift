@@ -13,9 +13,10 @@ struct SpaceSettings: View {
                         Task { await store.run { try store.switchFamily(link) } }
                     } label: {
                         HStack {
-                            Label(link.title ?? "家庭账本", systemImage: "house")
+                            Label(link.title ?? "家庭账本", systemImage: link.avatar ?? "house")
                             Spacer()
-                            Text((link.owner ? "创建者" : "成员") + " · " + link.family.suffix(4))
+                            let role = link.admin == true ? "管理员" : "成员"
+                            Text((link.owner ? "创建者" : role) + " · " + link.family.suffix(4))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
@@ -76,7 +77,7 @@ private struct FamilyLinkEditor: View {
                 } else if let hint = input.hint {
                     Text(hint)
                 } else {
-                    Text("家人可以看到你的昵称和家庭账目，无法查看个人账本。")
+                    Text("家人可看到你的昵称。家庭账目按权限共享，个人账本仅自己可见。")
                 }
             }
             .focused($focused)

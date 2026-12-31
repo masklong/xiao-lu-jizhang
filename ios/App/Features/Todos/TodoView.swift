@@ -413,7 +413,7 @@ struct TodoNavigation: ViewModifier {
         guard phase == .active, !store.busy, !blocked, route == nil,
               let id = reminders.destination, let space = store.reminderSpace else { return nil }
         // 上次打开的云端空间断网时，本机提醒仍可直接进入独立账本。
-        return store.hasLoadedEntries || !id.hasPrefix("todo/" + space + "/") ? id : nil
+        return store.hasLoadedEntries || store.todoState.standalone != nil || !id.hasPrefix("todo/" + space + "/") ? id : nil
     }
 
     private func open(_ id: String) {
@@ -427,6 +427,8 @@ struct TodoNavigation: ViewModifier {
                         guard reminders.destination == id else { return }
                         try await store.followReminder(parts[1])
                         // 跨家庭需要先读取成员列表，期间新页面的首次刷新可能因互斥而跳过。
+                        if store.session != nil { try await store.loadFamily() }
+                        if !store.allows(.todos) { reminders.destination = nil; return }
                         if !store.hasLoadedEntries { try await store.syncWorkspace() }
                     } catch {
                         if reminders.destination == id { reminders.destination = nil }
@@ -437,6 +439,7 @@ struct TodoNavigation: ViewModifier {
             return
         }
         reminders.destination = nil
+        guard store.allows(.todos) else { return }
         let todos = store.todos
         let item = todos.plans.first { $0.id == parts[2] }?
             .pending(today: parts[3], handled: todos.handled, includePast: false).first { $0.due == parts[3] }

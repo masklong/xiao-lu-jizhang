@@ -211,6 +211,7 @@ final class LedgerFlowTests: XCTestCase {
             XCTAssertTrue(app.navigationBars["个人设置"].waitForExistence(timeout: 6))
             XCTAssertFalse(app.buttons["family.invite"].exists)
             XCTAssertFalse(app.buttons["family.recovery"].exists)
+            if !app.buttons["family.leave"].exists { app.swipeUp() }
             tap("family.leave")
             tap("确认退出")
         }
@@ -227,6 +228,8 @@ final class LedgerFlowTests: XCTestCase {
         waitForLedger()
         let later = app.buttons.matching(NSPredicate(format: "label IN %@", ["以后", "Not Now"])).firstMatch
         if later.waitForExistence(timeout: 2) { later.tap() }
+        // 密码提示消失前按钮已存在，但触控仍由系统弹层拦截。
+        XCTAssertTrue(app.buttons["book.family"].wait(for: \.isHittable, toEqual: true, timeout: 8))
         return server
     }
 
@@ -244,6 +247,7 @@ final class LedgerFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["book.manage"].label.contains("个人账本"))
         amount("spent", "0.00")
         tap("book.family")
+        if !app.buttons["family.leave"].exists { app.swipeUp() }
         tap("family.leave")
         tap("确认退出")
         tap("welcome.local")
@@ -532,6 +536,7 @@ final class LedgerFlowTests: XCTestCase {
         tap("book.family")
         XCTAssertTrue(app.staticTexts["家长"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["family.invite"].exists)
+        if !app.buttons["family.leave"].exists { app.swipeUp() }
         tap("family.leave")
         tap("确认退出")
         tap("换机恢复")
@@ -1324,5 +1329,130 @@ final class LedgerFlowTests: XCTestCase {
         amount("account.balance", "480.00")
         tap("account.done")
         amount("assets.net", "420.00")
+    }
+}
+
+extension LedgerFlowTests {
+    // 新账号在本机记账，先取消一次，确认后再到两个空间分别核对。
+    func testDeviceAndCopyConfirmation() throws {
+        _ = try registerPersonal()
+        tap("book.family")
+        tap("space.local")
+        waitForLedger()
+        addEntry("12.36", income: false)
+        amount("spent", "12.36")
+        tap("book.family")
+        tap("space.cloud")
+        waitForLedger()
+        amount("spent", "0.00")
+        tap("book.family")
+        app.swipeUp()
+        tap("account.security")
+        XCTAssertTrue(app.staticTexts["当前设备"].waitForExistence(timeout: 6))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["个人设置"].waitForExistence(timeout: 5))
+        if !app.buttons["copy.open"].exists || !app.buttons["copy.open"].isHittable { app.swipeUp() }
+        tap("copy.open")
+        tap("copy.source")
+        app.swipeUp()
+        tap("copy.cancel")
+        tap("copy.source")
+        app.swipeUp()
+        capture("本机复制范围")
+        tap("copy.confirm")
+        tap("确认上传并复制")
+        XCTAssertTrue(app.staticTexts["复制完成，已保留本机原件"].waitForExistence(timeout: 8))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tap("space.local")
+        waitForLedger()
+        amount("spent", "12.36")
+    }
+
+    func testNonFinancialFamilyTasks() async throws {
+        let server = try registerPersonal()
+        func call(_ path: String, token: String? = nil, body: [String: Any]? = nil) async throws -> [String: Any] {
+            var request = URLRequest(url: server.appendingPathComponent("api/" + path))
+            if let body {
+                request.httpMethod = "POST"
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        let host = try await call("create", body: ["name": "房主"])
+        let token = try XCTUnwrap(host["token"] as? String)
+        let family = try await call("family", token: token)
+        let profile = try XCTUnwrap(family["profile"] as? [String: Any])
+        let revision = try XCTUnwrap(profile["revision"] as? String)
+        let invite = try await call("invite", token: token, body: ["revision": revision, "permissions": ["todos"]])
+        tap("book.family")
+        tap("space.join")
+        fill("space.name", "Guest")
+        let code = app.secureTextFields["space.code"]
+        code.tap()
+        code.typeText(try XCTUnwrap(invite["code"] as? String))
+        tap("space.confirm")
+        XCTAssertTrue(app.navigationBars["加入家庭"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["book.todos"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["book.add"].exists)
+        XCTAssertFalse(app.buttons["book.manage"].exists)
+        capture("仅生活待办的家庭")
+        tap("book.family")
+        tap("family.manage")
+        XCTAssertFalse(app.textFields["profile.title"].exists)
+        XCTAssertFalse(app.buttons["family.inviteScope"].exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tap("family.done")
+        tap("book.todos")
+        tap("todo.add")
+        XCTAssertFalse(app.switches["todo.record"].exists)
+        // 系统授权和送达由独立通知用例覆盖，此处只创建无提醒的普通事项。
+        tapSwitch(app.switches["todo.remind"].firstMatch)
+        fill("todo.title", "Walk")
+        tap("todo.save")
+        XCTAssertTrue(app.navigationBars["新建待办"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["todo.quick"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+}
+
+extension LedgerFlowTests {
+    func testHouseholdProfileAndInvitationScope() throws {
+        _ = try registerPersonal()
+        tap("book.family")
+        tap("space.create")
+        fill("space.name", "Lin")
+        tap("space.confirm")
+        XCTAssertTrue(app.buttons["session.recovery"].waitForExistence(timeout: 8))
+        waitForLedger()
+        tap("book.family")
+        tap("family.manage")
+        let title = app.textFields["profile.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        title.tap()
+        title.typeText("Sun")
+        tap("profile.save")
+        XCTAssertTrue(app.navigationBars["我的家庭"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["family.manage"].label.contains("Sun"))
+        tap("family.manage")
+        app.swipeUp()
+        tap("family.inviteScope")
+        tap("grant.none")
+        let todo = app.switches["grant.todos"]
+        XCTAssertTrue(todo.waitForExistence(timeout: 6))
+        todo.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        capture("邀请权限")
+        tap("grant.save")
+        tap("确认授权")
+        XCTAssertTrue(app.navigationBars["资料与权限"].waitForExistence(timeout: 8))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["新成员权限 · 生活待办"].waitForExistence(timeout: 5))
+        tap("family.done")
+        waitForLedger()
+        XCTAssertTrue(app.buttons["book.manage"].label.contains("家庭账本"))
+        XCTAssertFalse(app.buttons["book.manage"].label.contains("Sun"))
     }
 }

@@ -363,6 +363,17 @@ extension LocalLedgerTests {
         let before = await center.pendingNotificationRequests()
         XCTAssertEqual(before.first { $0.identifier == localID }?.content.title, "本机待办提醒")
         XCTAssertEqual(before.first { $0.identifier == cloudID }?.content.title, "云端")
+        let linked = UUID().uuidString.lowercased()
+        let linkedID = "todo/" + linked + "/" + id + "/" + due
+        await scheduler.update(TodoCollection(plans: [other]), space: linked, visit: UUID()).value
+        let ordinary = FamilyLink(id: linked, name: "家人", family: "AABBCCDD", owner: false, permissions: [.todos])
+        await scheduler.prune([ordinary]).value
+        let kept = await center.pendingNotificationRequests()
+        XCTAssertTrue(kept.contains { $0.identifier == linkedID })
+        await scheduler.prune([]).value
+        let removed = await center.pendingNotificationRequests()
+        XCTAssertFalse(removed.contains { $0.identifier == linkedID })
+        XCTAssertTrue(removed.contains { $0.identifier == cloudID })
         await scheduler.update(nil, space: nil).value
         let after = await center.pendingNotificationRequests()
         XCTAssertTrue(after.contains { $0.identifier == localID })
@@ -494,5 +505,300 @@ extension LocalLedgerTests {
         try await store.useLocal()
         try await store.syncWorkspace()
         XCTAssertEqual(store.workspace, original)
+    }
+}
+
+extension LocalLedgerTests {
+    // 首次确认前核对实际 HTTP 请求。服务端完成写入后模拟断网、进程重启和回执查询。
+    func testPersonalCopyAfterLostResponseAndFamilyCopy() async throws {
+        let address = try testingServer()
+        let local = try await open()
+        let book = try XCTUnwrap(local.currentBook)
+        let account = LedgerAccount(name: "零钱", kind: "cash", opening: 999)
+        try await local.write(account)
+        try await local.changeCatalog(scope: "expense", previous: "", path: "通勤测试")
+        let marker = UUID().uuidString
+        let split = [EntrySplit(category: "交通", amount: 100), EntrySplit(category: "通勤测试", amount: 300)]
+        try await local.write(Entry(id: UUID().uuidString, amount: 400, kind: "expense", category: "交通",
+                                    date: date, note: marker, bookId: book.id, accountId: account.id, splits: split))
+        try await local.write(LedgerBudget(bookId: book.id, period: "2026-02", category: "交通", amount: 2000))
+        var saved: Session?
+        var uploads = 0
+        var confirmed = false
+        let remote = Store(spaces: try spaces(), load: { nil }, save: { saved = $0 }) { request in
+            let upload = request.url?.lastPathComponent == "copies" && request.httpMethod == "POST"
+            if !confirmed {
+                XCTAssertNil(request.httpBody?.range(of: Data(marker.utf8)))
+                XCTAssertNil(request.httpBody?.range(of: Data(book.id.utf8)))
+                XCTAssertFalse(upload)
+            }
+            if uploads != 0 { throw URLError(.notConnectedToInternet) }
+            let result = try await SpaceClient.send(request)
+            if upload {
+                uploads += 1
+                XCTAssertEqual((result.1 as? HTTPURLResponse)?.statusCode, 200)
+                throw URLError(.networkConnectionLost)
+            }
+            return result
+        }
+        remote.useCloud()
+        try await remote.login(address, username: String(UUID().uuidString.prefix(12)), password: UUID().uuidString, register: true)
+        let preview = try await remote.previewCopy(book.id)
+        XCTAssertEqual(uploads, 0)
+        XCTAssertEqual(preview.payload.expected.expense, 400)
+        XCTAssertEqual(preview.payload.expected.budgets, 1)
+        XCTAssertEqual(preview.payload.accounts.first?.opening, 0)
+        confirmed = true
+        do {
+            _ = try await remote.confirmCopy(preview)
+            XCTFail("断网时应保留待回查状态")
+        } catch let failure as Failure {
+            XCTAssertTrue(failure.interrupted)
+        }
+        let restored = Store(spaces: try spaces(), load: { saved }, save: { saved = $0 })
+        try await restored.loadFamily()
+        let pending = try await restored.pendingCopy()
+        XCTAssertEqual(pending, preview.payload.expected)
+        let result = try await restored.checkCopy(preview.payload.expected)
+        XCTAssertEqual(result, pending)
+        XCTAssertEqual(uploads, 1)
+        try await restored.syncWorkspace()
+        XCTAssertEqual(restored.workspace?.entries.map(\.note), [marker])
+        XCTAssertEqual(restored.workspace?.entries.first?.splits, split)
+        XCTAssertEqual(restored.workspace?.entries.first?.accountId, restored.accounts.first?.id)
+        XCTAssertNotEqual(restored.accounts.first?.id, account.id)
+        XCTAssertEqual(restored.workspace?.budgets.first?.bookId, book.id)
+        XCTAssertEqual(restored.workspace?.budgets.first?.amount, 2000)
+        XCTAssertTrue(restored.budgets.isEmpty)
+        try await restored.linkFamily(name: "测试家庭", code: nil, requestID: UUID())
+        let family = try await restored.previewCopy(book.id)
+        XCTAssertNotEqual(family.payload.member, preview.payload.member)
+        let receipt = try await restored.confirmCopy(family)
+        XCTAssertEqual(receipt, family.payload.expected)
+        try await restored.syncWorkspace()
+        XCTAssertEqual(restored.workspace?.entries.map(\.note), [marker])
+        let original = try await open()
+        XCTAssertEqual(original.workspace, local.workspace)
+    }
+
+    // 同一个人同时保留两台设备。撤权发生在读取已完成、结果尚未交付的间隙。
+    func testAccessRevocationWhileReadingAndIndependentDevice() async throws {
+        let address = try testingServer()
+        let host = Store(spaces: try spaces(), load: { nil }, save: { _ in })
+        try await host.enter(address, "创建人", nil)
+        let first = Store(spaces: try spaces(), load: { nil }, save: { _ in })
+        let user = String(UUID().uuidString.prefix(12)), password = UUID().uuidString
+        try await first.login(address, username: user, password: password, register: true)
+        var narrow = false
+        var paths = [String]()
+        let other = Store(spaces: try spaces(), load: { nil }, save: { _ in }) { request in
+            let path = try XCTUnwrap(request.url?.lastPathComponent)
+            paths.append(path)
+            let result = try await SpaceClient.send(request)
+            if path == "workspace", narrow {
+                narrow = false
+                try await host.loadFamily()
+                let member = try XCTUnwrap(host.family?.members.first { !$0.owner })
+                var change = Store.FamilyChange(try XCTUnwrap(host.family?.profile), member: member.id)
+                change.role = .admin
+                change.permissions = [.todos]
+                try await host.manageFamily("permissions", change)
+            }
+            return result
+        }
+        try await other.login(address, username: user, password: password, register: false)
+        try await other.linkFamily(name: "家人", code: host.session?.code, requestID: UUID())
+        try await other.loadFamily()
+        try await other.syncWorkspace()
+        XCTAssertTrue(other.allows(.read))
+        let previous = other.visit.id
+        narrow = true
+        do {
+            try await other.syncWorkspace()
+            XCTFail("权限变化后应丢弃迟到快照")
+        } catch is CancellationError {}
+        XCTAssertNotEqual(previous, other.visit.id)
+        XCTAssertNil(other.snapshot)
+        XCTAssertTrue(other.canEditProfile)
+        XCTAssertFalse(other.allows(.read))
+        paths.removeAll()
+        try await other.syncWorkspace()
+        XCTAssertTrue(paths.contains("todos"))
+        XCTAssertTrue(Set(paths).isSubset(of: ["family", "todos"]))
+        let devices = try await first.devices()
+        XCTAssertEqual(devices.count, 2)
+        try await first.revoke(try XCTUnwrap(devices.first { !$0.current }))
+        do {
+            try await other.loadFamily()
+            XCTFail("已撤销设备不能继续访问家庭")
+        } catch is Failure {}
+        XCTAssertNil(other.session)
+        let active = try await first.devices()
+        XCTAssertEqual(active.map(\.current), [true])
+    }
+
+    // 记录整进程峰值，只用于相同构建和设备的容量比较。正确性断言不依赖机器速度。
+    func testTenThousandEntriesReadWriteAndRestore() async throws {
+        let store = try await open()
+        let local = store.spaces.local
+        let book = try XCTUnwrap(store.currentBook)
+        let rows = (0..<10000).map { index in
+            Entry(id: UUID().uuidString.lowercased(), amount: 100, kind: "expense", category: "交通",
+                  date: date, note: "通勤" + String(index), author: "我", revision: 1, bookId: book.id)
+        }
+        var dataset = try await local.records()
+        dataset.workspace = LedgerWorkspace(books: [book], accounts: [], entries: rows, budgets: [], movements: [],
+                                            todos: dataset.workspace.todos, catalog: [], catalogIcons: [:])
+        try await local.install(dataset)
+        let start = Date()
+        let reread = try await open()
+        let read = Date()
+        XCTAssertEqual(reread.entries.count, 10000)
+        try await reread.write(Entry(id: UUID().uuidString, amount: 201, kind: "expense", category: "交通",
+                                     date: date, note: "新增", bookId: book.id))
+        let write = Date()
+        let password = UUID().uuidString
+        let backup = try await local.backup(password: password)
+        let backed = Date()
+        try await local.restore(backup, password: password)
+        let restored = Date()
+        let result = try await open()
+        XCTAssertEqual(result.entries.reduce(0) { $0 + $1.amount }, 1000201)
+        XCTAssertEqual(result.entries.count, 10001)
+        var usage = rusage()
+        XCTAssertEqual(getrusage(RUSAGE_SELF, &usage), 0)
+        let times = [read.timeIntervalSince(start), write.timeIntervalSince(read), backed.timeIntervalSince(write),
+                     restored.timeIntervalSince(backed)]
+        print("LocalScale read/write/backup/restore ms", times.map { Int($0 * 1000) },
+              "backup bytes", backup.count, "process peak MiB", usage.ru_maxrss / 1048576)
+    }
+}
+
+extension LocalLedgerTests {
+    func testOfflineAccessWindowAndKeyRotation() async throws {
+        let address = try testingServer()
+        let first = Store(spaces: try spaces(), load: { nil }, save: { _ in })
+        let second = Store(spaces: try spaces(), load: { nil }, save: { _ in })
+        let user = String(UUID().uuidString.prefix(12))
+        let password = UUID().uuidString
+        try await first.login(address, username: user, password: password, register: true)
+        try await first.loadFamily()
+        try await first.linkFamily(name: "创建人", code: nil, requestID: UUID())
+        try await first.loadFamily()
+        XCTAssertNotNil(first.session?.invitationText)
+        XCTAssertNotNil(first.session?.recoveryCode)
+        try await second.login(address, username: user, password: password, register: false)
+        try await second.loadFamily()
+        try second.switchFamily(try XCTUnwrap(second.family?.links?.first))
+        try await second.loadFamily()
+        try await second.rotateRecovery()
+        try await second.rotateInvite()
+        try await first.loadFamily()
+        XCTAssertNil(first.session?.invitationText)
+        XCTAssertNil(first.session?.recoveryCode)
+        try await first.syncWorkspace()
+        XCTAssertNotNil(first.snapshot)
+        let previous = first.visit.id
+        first.expireAccessIfNeeded(now: .now.advanced(by: .seconds(61)))
+        XCTAssertNil(first.snapshot)
+        XCTAssertNil(first.family)
+        XCTAssertNotEqual(first.visit.id, previous)
+        try await first.syncWorkspace()
+        XCTAssertNotNil(first.snapshot)
+        try first.returnToPersonal()
+        try await first.loadFamily()
+        let key = try await first.changeSecret(password: password, newPassword: nil)
+        try await first.signOut()
+        let next = UUID().uuidString
+        try await first.recoverPassword(address, username: user, key: try XCTUnwrap(key), password: next)
+        try await first.login(address, username: user, password: next, register: false)
+        try await first.loadFamily()
+        XCTAssertEqual(first.family?.links?.count, 1)
+        do {
+            try await second.loadFamily()
+            XCTFail("重置密码后不允许继续使用原有家庭会话")
+        } catch is Failure {}
+        XCTAssertNil(second.session)
+    }
+}
+
+extension LocalLedgerTests {
+    // 受限成员接手管理权后重新领取管理码。旧管理者仍有业务能力，不能再分享旧码。
+    func testTransferOwnershipChangesBothStoredSessions() async throws {
+        let address = try testingServer()
+        var savedHost: Session?
+        var savedGuest: Session?
+        let host = Store(spaces: try spaces(), load: { nil }, save: { savedHost = $0 })
+        let guest = Store(spaces: try spaces(), load: { nil }, save: { savedGuest = $0 })
+        for user in [host, guest] {
+            try await user.login(address, username: String(UUID().uuidString.prefix(12)), password: UUID().uuidString, register: true)
+            try await user.loadFamily()
+        }
+        try await host.linkFamily(name: "小明", code: nil, requestID: UUID())
+        try await host.loadFamily()
+        try await host.rotateInvite(permissions: [], revision: host.family?.profile?.revision)
+        let code = try XCTUnwrap(host.session?.code)
+        try await guest.linkFamily(name: "小明", code: code, requestID: UUID())
+        try await guest.loadFamily()
+        XCTAssertFalse(guest.allows(.read))
+        let member = try XCTUnwrap(guest.family?.access?.id)
+        try await host.loadFamily()
+        let proposal = Store.FamilyChange(try XCTUnwrap(host.family?.profile), member: member)
+        try await host.manageFamily("transfer", proposal)
+        try await guest.loadFamily()
+        let accepted = try XCTUnwrap(guest.family?.profile)
+        XCTAssertEqual(accepted.successor, member)
+        try await guest.manageFamily("accept", Store.FamilyChange(accepted))
+        try await host.loadFamily()
+        XCTAssertEqual(savedGuest?.link?.owner, true)
+        XCTAssertEqual(savedHost?.link?.owner, false)
+        XCTAssertTrue(guest.allows(.members))
+        XCTAssertFalse(host.allows(.members))
+        XCTAssertTrue(host.allows(.write))
+        XCTAssertNil(savedHost?.invitationText)
+        XCTAssertNil(savedGuest?.invitationText)
+        XCTAssertNil(savedHost?.recoveryCode)
+        try await guest.rotateInvite()
+        try await guest.rotateRecovery()
+        XCTAssertNotNil(savedGuest?.invitationText)
+        XCTAssertNotNil(savedGuest?.recoveryCode)
+        try guest.returnToPersonal()
+        try await guest.loadFamily()
+        try guest.switchFamily(try XCTUnwrap(guest.family?.links?.first))
+        try await guest.loadFamily()
+        XCTAssertNotNil(guest.session?.recoveryCode)
+        XCTAssertNotNil(guest.session?.invitationText)
+    }
+
+    func testCopyCannotReuseChangedSourceOrVisit() async throws {
+        let address = try testingServer()
+        let local = try await open()
+        let book = try XCTUnwrap(local.currentBook)
+        var uploads = 0
+        let target = Store(spaces: try spaces(), load: { nil }, save: { _ in }) { request in
+            if request.url?.lastPathComponent == "copies" { uploads += 1 }
+            return try await SpaceClient.send(request)
+        }
+        target.useCloud()
+        try await target.login(address, username: String(UUID().uuidString.prefix(10)), password: UUID().uuidString, register: true)
+        var preview = try await target.previewCopy(book.id)
+        try await local.write(Entry(id: UUID().uuidString, amount: 10, kind: "expense", category: "交通",
+                                    date: date, note: "预览后新增", bookId: book.id))
+        do {
+            _ = try await target.confirmCopy(preview)
+            XCTFail("源库变化后必须重新核对")
+        } catch is Failure {}
+        preview = try await target.previewCopy(book.id)
+        try await target.useLocal()
+        target.useCloud()
+        try await target.loadFamily()
+        try await target.syncWorkspace()
+        do {
+            _ = try await target.confirmCopy(preview)
+            XCTFail("离开再进入相同目标也要重新核对")
+        } catch is Failure {}
+        XCTAssertEqual(uploads, 0)
+        let pending = try await target.pendingCopy()
+        XCTAssertNil(pending)
     }
 }

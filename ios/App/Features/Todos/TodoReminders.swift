@@ -10,6 +10,7 @@ extension Session {
 struct TodoReminder: Equatable {
     let identifier, title, due: String
     let date: Date
+    let financial: Bool
 
     // 给系统队列留出余量。按提前天数定位首个可能触发的日期，避免逐日扫描历史。
     static let capacity = 60
@@ -25,7 +26,7 @@ struct TodoReminder: Equatable {
             for item in items {
                 guard let fire = item.fireDate(calendar: calendar), fire > now else { continue }
                 candidates.append(Self(identifier: "todo/" + space + "/" + item.id, title: plan.spec.title,
-                                       due: item.due, date: fire))
+                                       due: item.due, date: fire, financial: plan.spec.expense != nil))
             }
         }
         candidates.sort { ($0.date, $0.identifier) < ($1.date, $1.identifier) }
@@ -38,6 +39,7 @@ struct TodoReminder: Equatable {
         // 锁屏只展示事项和到期日，切换金额隐私设置时也不会留下旧金额。
         content.body = "到期日 " + due + "，轻点查看待办。"
         content.sound = .default
+        content.userInfo = ["financial": financial]
         let fields = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute], from: date)
         let trigger = UNCalendarNotificationTrigger(dateMatching: fields, repeats: false)
         return UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
@@ -87,6 +89,31 @@ final class TodoReminders: NSObject, ObservableObject, UNUserNotificationCenterD
         }
         guard expected == store.visit else { return }
         update(store.todos, space: store.reminderSpace, visit: expected.id)
+    }
+
+    // 回到个人空间即核对全部关联提醒，覆盖未再打开的家庭和旧钥匙串缺失的成员。
+    @discardableResult
+    func prune(_ links: [FamilyLink]) -> Task<Void, Never> {
+        let previous = work
+        let next = Task {
+            await previous?.value
+            func denied(_ request: UNNotificationRequest) -> Bool {
+                let fields = request.identifier.split(separator: "/")
+                guard fields.count == 4, fields[0] == "todo", fields[1] != "local", fields[1] != "home" else { return false }
+                guard let link = links.first(where: { $0.id == fields[1] }) else { return true }
+                guard let permissions = link.permissions else { return false }
+                if !permissions.contains(.todos) { return true }
+                let canPay = permissions.isSuperset(of: [.write, .assets])
+                // 旧通知没有类型标志，失去财务权限时只能先清除，待进入家庭再重排。
+                return !canPay && (request.content.userInfo["financial"] as? Bool) != false
+            }
+            let pending = await center.pendingNotificationRequests()
+            let delivered = await center.deliveredNotifications()
+            center.removePendingNotificationRequests(withIdentifiers: pending.filter(denied).map(\.identifier))
+            center.removeDeliveredNotifications(withIdentifiers: delivered.map(\.request).filter(denied).map(\.identifier))
+        }
+        work = next
+        return next
     }
 
     @discardableResult
@@ -142,6 +169,7 @@ final class TodoReminders: NSObject, ObservableObject, UNUserNotificationCenterD
 
         for request in nearest where request.identifier.hasPrefix(prefix) {
             if current.contains(where: { $0.identifier == request.identifier && $0.content.title == request.content.title
+                && $0.content.userInfo["financial"] as? Bool == request.content.userInfo["financial"] as? Bool
                 && $0.trigger?.nextDate == request.trigger?.nextDate }) { continue }
             do {
                 try await center.add(request)

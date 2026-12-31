@@ -26,7 +26,7 @@ struct FamilyLedger: App {
                 // 切换身份立即撤下旧内容，后台隐私遮罩始终在动画范围之外。
                 ZStack {
                     if store.hasSpace {
-                        Book()
+                        SpaceHome()
                             .id(store.visit.id)
                             .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     } else {
@@ -49,12 +49,7 @@ struct FamilyLedger: App {
                 }
             }
             .onChange(of: store.family?.links) { _, links in
-                if let links, let session = store.session, let keys = session.savedKeys {
-                    let removed = Set(keys.keys).subtracting(links.map(\.id))
-                    if !removed.isEmpty {
-                        TodoReminders.shared.update(nil, space: session.reminderSpace, removing: removed)
-                    }
-                }
+                if let links { TodoReminders.shared.prune(links) }
             }
             .reportErrors(store)
             .environmentObject(store)

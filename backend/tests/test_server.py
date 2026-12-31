@@ -14,7 +14,7 @@ from uuid import uuid4
 from backend import server
 from backend.xiaolu import database
 from backend.xiaolu.spaces import families, identity
-from .support import LedgerHTTPTestCase
+from .support import LedgerHTTPTestCase, remove_v9
 
 
 class LedgerTest(LedgerHTTPTestCase):
@@ -40,6 +40,8 @@ class LedgerTest(LedgerHTTPTestCase):
                       self.call("POST", "register", dict(credentials, username="Other"))):
             self.assertEqual(self.call("GET", "entries", token=other["token"]), [])
         new = self.call("POST", "login", dict(credentials, username="lin"))["token"]
+        self.assertEqual(self.call("GET", "entries", token=token)[0]["id"], self.item["id"])
+        self.call("DELETE", "session", token=token)
         self.call("GET", "entries", token=token, expect=401)
         snapshot = self.call("GET", "workspace", token=new, base="full")
         self.assertEqual(snapshot["books"][0]["name"], "个人账本")
@@ -65,6 +67,7 @@ class LedgerTest(LedgerHTTPTestCase):
         self.call("POST", "entries", self.item, owner["token"])
         previous = self.call("GET", "workspace", token=owner["token"], base="full")
         with closing(sqlite3.connect(self.app.path)) as db, db:
+            remove_v9(db)
             db.execute("DROP TABLE family_links")
             db.execute("DROP TABLE catalog")
             db.execute("DROP TABLE identities")
@@ -277,12 +280,14 @@ class LedgerTest(LedgerHTTPTestCase):
         database.initialize(db_path)
         database.initialize(db_path)
         with closing(sqlite3.connect(db_path)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
         self.app.path = db_path
         info = self.call("GET", "family", token=token)
         self.assertTrue(info["owner"])
         self.assertFalse(info["members"][1]["owner"])
         self.assertEqual(self.call("GET", "entries", token=token), [dict(self.item, author="甲", revision=1)])
+        # v0 只有昵称。即使当下没有重名，也不能自动绑定到一个新成员身份。
+        self.assertIsNone(self.call("GET", "workspace", token=token)["entries"][0]["memberId"])
         self.call("POST", "join", {"name": "丙", "code": code})
         key = self.call("POST", "recovery", {}, token)
         self.call("POST", "recover", key)

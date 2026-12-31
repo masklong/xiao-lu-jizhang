@@ -2,6 +2,7 @@ import SwiftUI
 
 // 编辑和展开备注是两个独立操作。短备注只读，长备注才提供展开入口。
 struct EntryRow: View {
+    @EnvironmentObject private var store: Store
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
@@ -20,7 +21,7 @@ struct EntryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                Button(action: edit) {
+                Button(action: store.canEdit(entry) ? edit : toggleDetail) {
                     HStack(spacing: 12) {
                         CategoryIcon(category: category ?? entry.category, expense: entry.expense)
                         let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
@@ -126,7 +127,7 @@ struct EntryRow: View {
                     let items = parts.prefix(LiquidItem.visibleLimit).map {
                         LiquidItem(id: $0.category, name: ExpensePath($0.category).child ?? $0.category, amount: Decimal($0.amount))
                     }
-                    LiquidCluster(items: items) { _ in edit() }
+                    LiquidCluster(items: items) { _ in if store.canEdit(entry) { edit() } }
                 }
                 ForEach(parts) { part in
                     LabeledContent(part.category, value: hidden ? "••••" : LedgerMoney.display(Decimal(part.amount)))

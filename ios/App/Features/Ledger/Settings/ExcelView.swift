@@ -11,31 +11,35 @@ struct ExcelView: View {
     var body: some View {
         List {
             Section {
-                Button("导出 Excel", systemImage: "square.and.arrow.up") {
-                    message = nil
-                    Task {
-                        await store.run {
-                            export = try LedgerExcel(data: await store.response("excel", "GET"))
+                if store.allows(.export) {
+                    Button("导出 Excel", systemImage: "square.and.arrow.up") {
+                        message = nil
+                        Task {
+                            await store.run {
+                                export = try LedgerExcel(data: await store.response("excel", "GET"))
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("excel.export")
+                    // 导出与导入分别挂到不同视图，避免同一呈现位置的文件面板互相覆盖。
+                    .fileExporter(isPresented: Binding(
+                        get: { export != nil },
+                        set: { if !$0 { export = nil } }
+                    ), document: export, contentType: LedgerExcel.type, defaultFilename: "小鹿记账-" + store.assetScope) { result in
+                        switch result {
+                        case .success: message = "Excel 已保存。"
+                        case .failure: store.error = "文件未保存，请重新导出。"
                         }
                     }
                 }
-                .accessibilityIdentifier("excel.export")
-                // 导出与导入分别挂到不同视图，避免同一呈现位置的文件面板互相覆盖。
-                .fileExporter(isPresented: Binding(
-                    get: { export != nil },
-                    set: { if !$0 { export = nil } }
-                ), document: export, contentType: LedgerExcel.type, defaultFilename: "小鹿记账-" + store.assetScope) { result in
-                    switch result {
-                    case .success: message = "Excel 已保存。"
-                    case .failure: store.error = "文件未保存，请重新导出。"
+                if store.allows(.import) {
+                    Button("选择 Excel 文件", systemImage: "square.and.arrow.down") {
+                        selection = nil
+                        message = nil
+                        importing = true
                     }
+                    .accessibilityIdentifier("excel.select")
                 }
-                Button("选择 Excel 文件", systemImage: "square.and.arrow.down") {
-                    selection = nil
-                    message = nil
-                    importing = true
-                }
-                .accessibilityIdentifier("excel.select")
             } header: {
                 Text("当前空间 · " + store.assetScope)
             } footer: {
@@ -44,7 +48,7 @@ struct ExcelView: View {
             .listRowBackground(LedgerRowBackground())
             if let selection {
                 if store.session?.personal != true {
-                    Label("导入后，家庭成员都可查看和修改这些账目。", systemImage: "person.2")
+                    Label("导入后，获授权的家庭成员可以查看或修改这些账目。", systemImage: "person.2")
                         .listRowBackground(LedgerRowBackground(tone: .honey))
                 }
                 Section("导入预览 · 新增或恢复") {

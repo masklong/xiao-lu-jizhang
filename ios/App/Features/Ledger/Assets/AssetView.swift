@@ -94,15 +94,17 @@ struct AssetView: View {
                                      message: count == 0 ? "填个简称和期初余额。以后记账时选中它，余额会自动更新。"
                                         : "全家共 \(count)\u{00a0}笔流水未关联账户，只计入收支。添加账户后，旧流水不会自动计入余额。")
                         .accessibilityIdentifier("assets.unlinked")
-                    Button {
-                        panel = .edit(nil)
-                    } label: {
-                        Label("添加账户", systemImage: "plus").frame(maxWidth: .infinity)
+                    if store.allows(.write) {
+                        Button {
+                            panel = .edit(nil)
+                        } label: {
+                            Label("添加账户", systemImage: "plus").frame(maxWidth: .infinity)
+                        }
+                        .ledgerPrimaryButton()
+                        .disabled(store.busy)
+                        .accessibilityIdentifier("assets.add")
+                        .accessibilityFocused($addFocused)
                     }
-                    .ledgerPrimaryButton()
-                    .disabled(store.busy)
-                    .accessibilityIdentifier("assets.add")
-                    .accessibilityFocused($addFocused)
                 }
                 .padding(.vertical, 30)
                 .listRowBackground(Color.clear)
@@ -122,11 +124,13 @@ struct AssetView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     AssetActionStrip {
-                        AssetShortcut(title: "添加账户", symbol: "plus.circle.fill", id: "assets.add") {
-                            panel = .edit(nil)
+                        if store.allows(.write) {
+                            AssetShortcut(title: "添加账户", symbol: "plus.circle.fill", id: "assets.add") {
+                                panel = .edit(nil)
+                            }
+                            .accessibilityFocused($addFocused)
                         }
-                        .accessibilityFocused($addFocused)
-                        if canTransfer {
+                        if canTransfer && store.allows(.write) {
                             AssetShortcut(title: "转账还款", symbol: "arrow.left.arrow.right", id: "assets.transfer") {
                                 panel = .transfer(nil)
                             }
@@ -207,12 +211,14 @@ struct AssetView: View {
             Text(reviewingInclusion ? "选择下方账户，打开「计入\(store.assetScope)总额」并保存。" : "各账户余额仍保留，\(store.assetScope)资产和负债暂不汇总。")
                 .font(.subheadline).foregroundStyle(LedgerStyle.secondary).lineSpacing(3)
                 .ledgerReplacement(reviewingInclusion)
-            Button(reviewingInclusion ? "结束检查" : "检查计入设置") { reviewingInclusion.toggle() }
-                .font(.subheadline.weight(.semibold))
-                .ledgerReplacement(reviewingInclusion)
-                .buttonStyle(.borderless)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("assets.reviewInclusion")
+            if store.allows(.write) {
+                Button(reviewingInclusion ? "结束检查" : "检查计入设置") { reviewingInclusion.toggle() }
+                    .font(.subheadline.weight(.semibold))
+                    .ledgerReplacement(reviewingInclusion)
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("assets.reviewInclusion")
+            }
         }
         .padding(.horizontal, 18).padding(.vertical, 10)
         .ledgerHero(.lilac, raised: false)

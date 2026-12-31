@@ -98,11 +98,13 @@ with tempfile.TemporaryDirectory() as folder:
         private_row = call("POST", "/entries", personal["token"], row)
         server.terminate()
         server.wait()
-        # 独立盘挂载到新目录后启动新进程，原账号可登录，旧设备令牌失效。
+        # 独立盘挂载到新目录后启动新进程，原账号可登录，旧设备可独立退出。
         db = db.rename(Path(folder) / "reattached.db")
         server = start(db)
         signed_in = call("POST", "/login", body=credentials)
         assert call("GET", "/entries", signed_in["token"]) == [private_row]
+        assert call("GET", "/entries", personal["token"]) == call("GET", "/entries", signed_in["token"])
+        call("DELETE", "/session", personal["token"])
         call("GET", "/entries", personal["token"], reject=(401,))
         assert call("GET", "/workspace", b["token"]) == snapshot
         # 重启后丢失响应的重试只能确认原复制结果，不得复活已删除的预算。

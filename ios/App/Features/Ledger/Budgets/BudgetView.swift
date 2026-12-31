@@ -50,7 +50,7 @@ struct BudgetView: View {
                     Text(usage.exceeded ? "预算已超出" : "预算剩余").font(.headline)
                         .ledgerReplacement(usage.exceeded)
                     Spacer()
-                    editButton(summary).accessibilityFocused($totalFocused)
+                    if store.allows(.budget) { editButton(summary).accessibilityFocused($totalFocused) }
                 }
                 HStack {
                     Text(LedgerMoney.display(abs(usage.balance)))
@@ -63,29 +63,31 @@ struct BudgetView: View {
                     if !typeSize.isAccessibilitySize { BudgetReserve(usage: usage) }
                 }
                 BudgetProgress(usage: usage)
-                Button {
-                    allocation = BudgetAllocation(total: usage.budget, categories: summary.limits.categories,
-                                                  choices: store.workspace?.choices("expense") ?? LedgerCategory.expenses)
-                } label: {
-                    row {
-                        Label("分配预算", systemImage: "circle.grid.2x1.fill")
-                        if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
-                        HStack(spacing: 4) {
-                            let left = usage.limit - summary.categoryLimits
-                            if left == 0 {
-                                Text("已全部分配").foregroundStyle(LedgerStyle.secondary)
-                            } else {
-                                Text(left > 0 ? "待分配" : "超出").foregroundStyle(LedgerStyle.secondary)
-                                Text(LedgerMoney.display(abs(left))).monospacedDigit()
-                                    .lineLimit(1).minimumScaleFactor(0.6)
+                if store.allows(.budget) {
+                    Button {
+                        allocation = BudgetAllocation(total: usage.budget, categories: summary.limits.categories,
+                                                      choices: store.workspace?.choices("expense") ?? LedgerCategory.expenses)
+                    } label: {
+                        row {
+                            Label("分配预算", systemImage: "circle.grid.2x1.fill")
+                            if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+                            HStack(spacing: 4) {
+                                let left = usage.limit - summary.categoryLimits
+                                if left == 0 {
+                                    Text("已全部分配").foregroundStyle(LedgerStyle.secondary)
+                                } else {
+                                    Text(left > 0 ? "待分配" : "超出").foregroundStyle(LedgerStyle.secondary)
+                                    Text(LedgerMoney.display(abs(left))).monospacedDigit()
+                                        .lineLimit(1).minimumScaleFactor(0.6)
+                                }
+                                Image(systemName: "chevron.right").font(.caption)
                             }
-                            Image(systemName: "chevron.right").font(.caption)
                         }
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: 44).contentShape(Rectangle())
                     }
-                    .font(.subheadline.weight(.medium))
-                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .ledgerPress().disabled(store.busy).accessibilityIdentifier("budget.allocate")
                 }
-                .ledgerPress().disabled(store.busy).accessibilityIdentifier("budget.allocate")
                 row {
                     LedgerMetric(title: "已用", amount: summary.spent, id: "budget.spent")
                     LedgerMetric(title: "总预算", amount: usage.limit, id: "budget.limit")
@@ -109,7 +111,7 @@ struct BudgetView: View {
                 if let source = summary.previous {
                     LimitDisclosure(limits: source, difference: nil)
                         .id(source.period + summary.bookID)
-                    copyButton(summary, from: source)
+                    if store.allows(.budget) { copyButton(summary, from: source) }
                 } else if !summary.categories.isEmpty {
                     Text("已设 \(summary.categories.count) 类预算，尚无总限额")
                         .font(.subheadline).foregroundStyle(LedgerStyle.secondary)
@@ -119,7 +121,7 @@ struct BudgetView: View {
                     Text("设好总额，就能看到剩余预算和每天可用的钱。")
                         .font(.subheadline).foregroundStyle(LedgerStyle.secondary).lineSpacing(3)
                 }
-                editButton(summary).accessibilityFocused($totalFocused)
+                if store.allows(.budget) { editButton(summary).accessibilityFocused($totalFocused) }
             }
         }
         .padding(18)
@@ -222,7 +224,7 @@ struct BudgetView: View {
             HStack {
                 Text("分类预算").font(.headline)
                 Spacer()
-                if let first = summary.availableCategories.first {
+                if store.allows(.budget), let first = summary.availableCategories.first {
                     editButton(summary, category: first)
                 }
             }
@@ -269,13 +271,15 @@ struct BudgetView: View {
                 }
                 if !typeSize.isAccessibilitySize { Spacer() }
                 HStack(spacing: 8) {
-                    Button {
-                        draft = BudgetDraft(summary: summary, editing: usage.budget)
-                    } label: {
-                        Text("编辑").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    if store.allows(.budget) {
+                        Button {
+                            draft = BudgetDraft(summary: summary, editing: usage.budget)
+                        } label: {
+                            Text("编辑").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .disabled(store.busy)
+                        .accessibilityIdentifier("budget.category.\(name)")
                     }
-                    .disabled(store.busy)
-                    .accessibilityIdentifier("budget.category.\(name)")
                     if usage.spent > 0 {
                         Button {
                             detail = ReportDetail(period: summary.period, category: name, expense: true, bookID: summary.bookID)

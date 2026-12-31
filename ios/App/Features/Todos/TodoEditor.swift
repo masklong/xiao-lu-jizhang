@@ -115,8 +115,9 @@ struct TodoEditor: View {
     }
 
     private var canSave: Bool {
-        guard let workspace = store.workspace, draft.spec.valid, !store.busy else { return false }
+        guard draft.spec.valid, !store.busy else { return false }
         if !draft.records { return true }
+        guard store.canPay, let workspace = store.workspace else { return false }
         return draft.expense.issue(in: workspace) == nil && (!draft.fixed || draft.spec.expense?.amount != nil)
     }
 
@@ -131,17 +132,19 @@ struct TodoEditor: View {
                     if draft.note.trimmed.unicodeScalars.count > 500 { Text("备注最多 500 字").foregroundStyle(LedgerStyle.coral) }
                 }
                 schedule
-                Section {
-                    Toggle("完成时记账", isOn: $draft.records).accessibilityIdentifier("todo.record")
-                    if draft.records {
-                        Picker("金额方式", selection: $draft.fixed) {
-                            Text("固定金额").tag(true)
-                            Text("完成时填写").tag(false)
-                        }.pickerStyle(.segmented)
-                        TodoExpenseFields(expense: $draft.expense, amount: $draft.amount, showAmount: draft.fixed)
+                if store.canPay {
+                    Section {
+                        Toggle("完成时记账", isOn: $draft.records).accessibilityIdentifier("todo.record")
+                        if draft.records {
+                            Picker("金额方式", selection: $draft.fixed) {
+                                Text("固定金额").tag(true)
+                                Text("完成时填写").tag(false)
+                            }.pickerStyle(.segmented)
+                            TodoExpenseFields(expense: $draft.expense, amount: $draft.amount, showAmount: draft.fixed)
+                        }
+                    } footer: {
+                        Text(draft.records ? "只有点「完成并记账」才会产生支出，不会实际扣款。" : "完成后仅更新待办状态。")
                     }
-                } footer: {
-                    Text(draft.records ? "只有点「完成并记账」才会产生支出，不会实际扣款。" : "完成后仅更新待办状态。")
                 }
                 reminders
             }

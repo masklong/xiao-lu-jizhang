@@ -29,15 +29,17 @@ struct BookManager: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(LedgerStyle.secondary)
                     shelf(store.books.filter { !$0.archived })
-                    Button {
-                        editing = LedgerBook(name: "", icon: "book.closed.fill")
-                    } label: {
-                        Label("新建账本", systemImage: "plus")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
+                    if store.allows(.write) {
+                        Button {
+                            editing = LedgerBook(name: "", icon: "book.closed.fill")
+                        } label: {
+                            Label("新建账本", systemImage: "plus")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .ledgerPrimaryButton()
+                        .accessibilityIdentifier("books.add")
                     }
-                    .ledgerPrimaryButton()
-                    .accessibilityIdentifier("books.add")
                     Text("切换只影响本机。各账本分开统计收支和预算，共用资产账户。")
                         .font(.footnote).lineSpacing(3)
                         .foregroundStyle(LedgerStyle.secondary)
@@ -123,7 +125,7 @@ struct BookManager: View {
     private func choose(_ book: LedgerBook) {
         guard openingID == nil, !store.busy else { return }
         if book.archived {
-            editing = book
+            if store.allows(.write) { editing = book }
             return
         }
         if store.currentBook?.id != book.id { store.selectBook(book.id) }
@@ -168,19 +170,21 @@ struct BookManager: View {
         .ledgerPress()
         .foregroundStyle(LedgerStyle.ink)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHint(book.archived ? "打开编辑，可恢复此账本" : "")
+        .accessibilityHint(book.archived && store.allows(.write) ? "打开编辑，可恢复此账本" : "")
         .accessibilityIdentifier("books.choose." + book.id)
         .overlay(alignment: Alignment(horizontal: .trailing, vertical: titleLine)) {
-            Button { editing = book } label: {
-                Image(systemName: "ellipsis").font(.headline)
-                    .frame(width: 34, height: 34)
-                    .ledgerDisc()
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
+            if store.allows(.write) {
+                Button { editing = book } label: {
+                    Image(systemName: "ellipsis").font(.headline)
+                        .frame(width: 34, height: 34)
+                        .ledgerDisc()
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .ledgerPress()
+                .accessibilityLabel("管理" + book.name)
+                .accessibilityIdentifier("books.edit." + book.id)
             }
-            .ledgerPress()
-            .accessibilityLabel("管理" + book.name)
-            .accessibilityIdentifier("books.edit." + book.id)
         }
         .opacity(openingID == book.id ? 0 : 1)
         .ledgerMotion(.selection, value: selected)

@@ -34,7 +34,7 @@ struct SpaceClient {
 
     @MainActor
     func data(_ path: String, _ method: String, _ body: Data?, session: Session?, loginBase: URL?,
-              revision: Int?, version: String?, contentType: String, responseType: String) async throws -> Data {
+              revision: Int?, version: String?, contentType: String, responseType: String, access: UUID? = nil) async throws -> Data {
         try Task.checkCancellation()
         guard let base = loginBase ?? session?.base, loginBase == nil || session == nil else {
             throw Failure("登录状态已变化，请重试")
@@ -46,6 +46,7 @@ struct SpaceClient {
         request.httpBody = body
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         if let token = session?.token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+        if let access { request.setValue(access.uuidString.lowercased(), forHTTPHeaderField: "X-Access-Version") }
         if let version { request.setValue(version, forHTTPHeaderField: "X-Workspace-Version") }
         if let revision { request.setValue("\"\(revision)\"", forHTTPHeaderField: "If-Match") }
 

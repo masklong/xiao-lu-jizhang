@@ -3,7 +3,17 @@ import Foundation
 extension SpaceClient {
     // 只展示本地业务错误，不直接回显外部服务的错误正文。
     static func failure(_ status: Int, path: String, method: String) -> Failure {
-        if path == "workspace/todos" {
+        if path == "copies" {
+            switch status {
+            case 409: return Failure("目标已有此副本或记录编号冲突。请核对目标账本，勿重复提交。")
+            case 412: return Failure("目标或权限已变化。请重新选择本机账本预览。")
+            case 400, 413, 422: return Failure("副本超限或关联记录无效。请核对源账本和目标空间。")
+            default: break
+            }
+        }
+        if path.hasPrefix("family/") && status == 412 { return Failure("成员或资料已变化，请返回家庭重新核对。") }
+        if path.hasPrefix("account/") && status == 403 { return Failure("密码或个人恢复密钥无效，请重新核对。") }
+        if path == "workspace/todos" || path == "todos" {
             switch status {
             case 409: return Failure("待办已处理或计划已变化，请返回列表核对最新记录。")
             case 404: return Failure("找不到待办服务或关联记录，请检查服务版本、账本和账户。")

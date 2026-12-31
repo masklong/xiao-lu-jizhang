@@ -72,18 +72,36 @@ struct FamilyView: View {
                     invitation.listRowBackground(LedgerRowBackground())
                     recovery.listRowBackground(LedgerRowBackground())
                 }
-                Section("记账设置") {
-                    CatalogLinks()
-                    NavigationLink {
-                        ExcelView()
-                    } label: {
-                        Label("Excel 导入与导出", systemImage: "tablecells")
+                if store.allows(.write) || store.allows(.export) {
+                    Section("记账设置") {
+                        if store.allows(.write) { CatalogLinks() }
+                        if store.allows(.import) || store.allows(.export) {
+                            NavigationLink {
+                                ExcelView()
+                            } label: {
+                                Label("Excel 导入与导出", systemImage: "tablecells")
+                            }
+                            .accessibilityIdentifier("settings.excel")
+                        }
                     }
-                    .accessibilityIdentifier("settings.excel")
+                    .listRowBackground(LedgerRowBackground())
                 }
-                .listRowBackground(LedgerRowBackground())
                 preferences.listRowBackground(LedgerRowBackground())
                 if verified, let info = store.family {
+                    if info.access != nil, current.personal == true {
+                        NavigationLink { AccountSecurity() } label: {
+                            Label("账号与设备", systemImage: "lock.shield")
+                        }
+                        .accessibilityIdentifier("account.security")
+                        .listRowBackground(LedgerRowBackground())
+                    }
+                    if info.access != nil, store.spaces.hasLocal, store.allows(.import) {
+                        NavigationLink { BookCopyView() } label: {
+                            Label("复制本机账本到此空间", systemImage: "doc.on.doc")
+                        }
+                        .accessibilityIdentifier("copy.open")
+                        .listRowBackground(LedgerRowBackground())
+                    }
                     deletion(info).listRowBackground(LedgerRowBackground())
                 }
             }
@@ -112,7 +130,10 @@ struct FamilyView: View {
                         .accessibilityIdentifier("family.done")
                 }
             }
-            .task { await load() }
+            .task {
+                await Task.yield()
+                if !Task.isCancelled { await load() }
+            }
             .refreshable { await load() }
             .interactiveDismissDisabled(store.busy)
             .onChange(of: phase) { _, phase in
@@ -139,6 +160,15 @@ struct FamilyView: View {
     private var members: some View {
         Section(current.personal == true ? "个人账号" : "家庭成员") {
             if verified, let info = store.family {
+                if let profile = info.profile {
+                    NavigationLink { FamilyManagement(profile: profile) } label: {
+                        Label(profile.title, systemImage: profile.avatar)
+                        Spacer()
+                        Text(profile.successor == info.access?.id ? "接受管理权" : "资料与权限")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .accessibilityIdentifier("family.manage")
+                }
                 let names = Dictionary(grouping: info.members, by: \.name)
                 ForEach(info.members) { member in
                     HStack(spacing: 12) {
@@ -155,13 +185,16 @@ struct FamilyView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
+                        if info.authorizations?[member.id]?.admin == true {
+                            Text("管理员").font(.footnote).foregroundStyle(.secondary)
+                        }
                         if member.current { Text("我").font(.footnote).foregroundStyle(.secondary) }
                         Spacer(minLength: 2)
                         if current.personal == true {
                             Text("仅自己可见").font(.footnote).foregroundStyle(.secondary)
                         } else if member.owner {
                             Text("创建者").font(.footnote.weight(.medium)).foregroundStyle(LedgerStyle.accent)
-                        } else if info.owner {
+                        } else if store.canRemove(member) {
                             Button(role: .destructive) {
                                 visibleCode = nil
                                 pending = .remove(member, duplicate: (names[member.name]?.count ?? 0) > 1)
@@ -223,9 +256,13 @@ struct FamilyView: View {
                 if visibleCode == .invite { secret(current.code) }
             }
         } footer: {
+            if let scope = store.family?.profile?.invitation {
+                let labels = Capability.allCases.filter(scope.contains).map(\.title)
+                Text("新成员权限 · " + (labels.isEmpty ? "暂无业务权限" : labels.joined(separator: "、")))
+            }
             Text(inviteUpdated && current.invitePending != true
                  ? "邀请码已更新，旧码已失效。请只分享给家人。"
-                 : "持码人可以加入家庭并修改账目，请只分享给家人。")
+                 : "持码人可加入家庭。请先核对「资料与权限」中的邀请范围，只分享给家人。")
                 .ledgerReplacement(inviteUpdated)
         }
         .listRowSeparator(.hidden)
@@ -376,7 +413,7 @@ struct FamilyView: View {
                 switch action {
                 case .remove(let member, _):
                     try await store.removeMember(member.id)
-                    inviteUpdated = true
+                    inviteUpdated = store.family?.owner == true
                 case .invite:
                     try await store.rotateInvite()
                     inviteUpdated = true
@@ -386,7 +423,7 @@ struct FamilyView: View {
                     // 更新成功也不自动亮出明文，查看和隐藏由同一个按钮完成。
                     recoveryUpdated = true
                 case .leave, .leavePersonal:
-                    store.leave()
+                    try await store.signOut()
                 case .delete(_, let version):
                     try await store.deleteAccount(confirmedVersion: version)
                 }
@@ -420,7 +457,7 @@ private enum FamilyAction {
         case .leavePersonal:
             return "个人和家庭账本都会保留。重新登录可切换空间，本机保存的邀请码和恢复码将清除。"
         case .leave(let owner):
-            return owner ? "请先保存管理恢复码。退出后需要它才能恢复管理权限。" : "退出仅清除本机登录。再次加入需要有效邀请码。"
+            return owner ? "请先保存管理恢复码。退出后需要它才能恢复管理权限。" : "退出将使当前设备的登录失效。再次加入需要有效邀请码。"
         case .delete(let warning, _):
             return warning
         }

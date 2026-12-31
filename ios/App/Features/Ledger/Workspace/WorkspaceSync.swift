@@ -25,8 +25,10 @@ extension Store {
             guard hasSpace else { return }
             if snapshot != nil {
                 do {
+                    if family?.access != nil { try await loadFamily() }
                     try await syncWorkspace()
-                } catch let failure as Failure where refreshFailed && (failure.interrupted || failure.status == 408 || (failure.status ?? 0) >= 500) {
+                } catch let failure as Failure where snapshot != nil && (failure.interrupted || failure.status == 408 || (failure.status ?? 0) >= 500) {
+                    ledgerSync.refreshFailed = true
                     // 保留旧数据时，网络故障只显示同步时间和重试按钮，不再叠加阻塞弹窗。
                     return
                 }
@@ -56,6 +58,15 @@ extension Store {
     // 只有仍基于原访问和原快照的结果才能更新页面，切换后连失败状态也要丢弃。
     func syncWorkspace(_ operation: LedgerOperation = .read, selecting: String? = nil,
                        verify: LedgerVerification = { _ in }) async throws {
+        if family == nil, session?.requiresAccess == true || (shared && session?.owner == false) {
+            try await loadFamily()
+        }
+        if family?.access != nil && !allows(.read) {
+            guard operation.reading else { throw Failure("当前家庭没有开放账本。") }
+            try await loadFamily()
+            if !allows(.read), allows(.todos) { try await syncTasks() }
+            return
+        }
         let previous = snapshot
         let expected = visit
         guard hasSpace else { throw CancellationError() }
@@ -74,6 +85,8 @@ extension Store {
             }
             let next = try await repository.execute(operation, previous: previous, verify: verify)
             guard visit == expected, previous === snapshot else { throw CancellationError() }
+            if !expected.local { try await confirmAccess(expected) }
+            guard previous === snapshot else { throw CancellationError() }
             if operation.reading { try Task.checkCancellation() }
             try apply(next, selecting: selecting)
         } catch {

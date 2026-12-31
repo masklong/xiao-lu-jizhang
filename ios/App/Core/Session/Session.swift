@@ -3,8 +3,11 @@ import Foundation
 // 关联家庭只保存成员定位信息和本机收到的管理码，登录令牌始终属于个人账号。
 struct FamilyLink: Codable, Equatable, Identifiable {
     let id, name, family: String
-    let owner: Bool
+    var owner: Bool
     var title: String?
+    var admin: Bool?
+    var avatar: String?
+    var permissions: Set<Capability>?
 
     var valid: Bool {
         UUID(uuidString: id) != nil && name.validName && family.isFamilyCode(length: 8)
@@ -17,6 +20,8 @@ struct FamilyKeys: Codable, Equatable {
     let recoveryCode: String?
     let pending: Bool?
     let selectedBookID: String?
+    var inviteVersion: UUID?
+    var recoveryVersion: UUID?
 }
 
 struct Session: Codable, Equatable {
@@ -36,6 +41,11 @@ struct Session: Codable, Equatable {
     var invitePending: Bool? = nil
     // 选择仅对本设备当前登录生效，同一家人可以使用不同账本。
     var selectedBookID: String? = nil
+    var inviteVersion: UUID?
+    var recoveryVersion: UUID?
+
+    // 旧钥匙串首次核对后记住服务具备逐项授权，禁止后续响应静默降级。
+    var requiresAccess: Bool?
 
     // 错误只说明需修正的部分，避免在提示中复述用户粘贴的地址或凭据。
     static func apiBase(_ address: String) throws -> URL {
@@ -107,8 +117,12 @@ struct FamilyInfo: Decodable, Equatable {
     let owner: Bool
     var members: [Member]
     var links: [FamilyLink]?
+    var access: SpaceAccess?
+    var profile: FamilyProfile?
+    var authorizations: [String: AuthorizationInfo]?
 
     func belongs(to session: Session) -> Bool {
+        if session.requiresAccess == true, access == nil { return false }
         if let links {
             guard session.personal == true, Set(links.map(\.id)).count == links.count,
                   links.allSatisfy({ $0.valid && $0.title != nil }) else { return false }
@@ -118,6 +132,23 @@ struct FamilyInfo: Decodable, Equatable {
               members.filter(\.owner).count == 1, members.filter(\.current).count == 1,
               let current = members.first(where: \.current),
               current.name == name, current.owner == owner, session.link.map({ $0.id == current.id }) != false else { return false }
-        return (session.name == nil || session.name == name) && (session.owner == nil || session.owner == owner)
+        if let access {
+            guard access.valid, access.id == current.id, (access.role == .owner) == owner,
+                  (access.accountId != nil) == (session.personal == true) else { return false }
+            if session.personal == true { return profile == nil && links != nil && session.name == name }
+            guard let profile, profile.title.validName, FamilyProfile.avatars.contains(profile.avatar),
+                  profile.successor.map({ id in members.contains { $0.id == id && !$0.owner } }) != false,
+                  !profile.invitation.contains(.members) else { return false }
+            if let authorizations {
+                guard Set(authorizations.keys) == Set(members.map(\.id)),
+                      authorizations.values.allSatisfy({ grant in
+                          grant.permissions.allSatisfy { $0.dependencies.isSubset(of: grant.permissions) }
+                      }) else { return false }
+            }
+            // 转移管理权会改变 owner。受保护接口返回的同一成员身份才可更新旧角色。
+            return session.name == nil || session.name == name
+        }
+        return profile == nil && authorizations == nil && (session.name == nil || session.name == name)
+            && (session.owner == nil || session.owner == owner)
     }
 }

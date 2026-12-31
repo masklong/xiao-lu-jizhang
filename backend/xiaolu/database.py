@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from . import todos
 from .ledger import catalog, schema
-from .spaces import identity
+from .spaces import access, identity
 
 
 # 初始结构也用于全新数据库，使首次部署和旧版升级走同一条迁移路径。
@@ -39,6 +39,11 @@ def connect(path, *, create=False):
 
 
 def check_schema(db):
+    db.execute("SELECT id,space,recovery FROM users LIMIT 1")
+    db.execute("SELECT id,digest,member,device,created,expires FROM sessions LIMIT 1")
+    db.execute("SELECT family,title,avatar,revision,invitation,inviteVersion,recoveryVersion,successor FROM profiles LIMIT 1")
+    db.execute("SELECT member,admin,permissions,version FROM grants LIMIT 1")
+    db.execute("SELECT family,id,member,source,digest,result FROM copy_receipts LIMIT 1")
     db.execute("SELECT family,entryId,position,category,amount FROM entry_splits LIMIT 1")
     db.execute("SELECT family,id,revision,spec,state,cutoff,gaps FROM todo_plans LIMIT 1")
     db.execute("SELECT family,planId,due,title,action,finishedAt,member,entryId,request FROM todo_results LIMIT 1")
@@ -75,9 +80,8 @@ def upgrade_members(db):
     db.execute("UPDATE members SET owner=1 WHERE rowid IN (SELECT min(rowid) FROM members GROUP BY family)")
     for row in db.execute("SELECT rowid FROM members").fetchall():
         db.execute("UPDATE members SET id=? WHERE rowid=?", (str(uuid4()), row["rowid"]))
-    db.execute("""UPDATE entries SET author_id=(
-        SELECT min(id) FROM members
-        WHERE family=entries.family AND name=entries.author HAVING count(*)=1)""")
+    # v0 只有作者文字。即使当前只剩一个同名成员，也没有可验证的历史身份依据。
+    # 保留 author 和空 author_id。v1 及以后的原有关联由账本迁移原样带入。
 
 
 def initialize(path, *, create=True):
@@ -87,10 +91,11 @@ def initialize(path, *, create=True):
             raise RuntimeError("未找到已有数据库，请核对独立数据盘")
         db.executescript("BEGIN IMMEDIATE;\n" + BASE_SCHEMA)
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 8:
+        if version == 9:
+            access.validate(db)
             check_schema(db)
             return
-        if version not in (0, 1, 2, 3, 4, 5, 6, 7):
+        if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
             raise RuntimeError("账本数据版本与当前服务不兼容")
         if version == 0:
             upgrade_members(db)
@@ -120,5 +125,6 @@ def initialize(path, *, create=True):
             FOREIGN KEY(family,entryId) REFERENCES entries(family,id) ON DELETE CASCADE)""")
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise RuntimeError("升级后账本关联异常，请先检查备份")
+        access.upgrade(db)
         check_schema(db)
-        db.execute("PRAGMA user_version=8")
+        db.execute("PRAGMA user_version=9")

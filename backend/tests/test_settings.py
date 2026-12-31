@@ -12,7 +12,7 @@ from openpyxl import load_workbook
 
 from backend.xiaolu import database
 from backend.xiaolu.ledger import excel
-from .support import LedgerHTTPTestCase
+from .support import LedgerHTTPTestCase, remove_v9
 
 
 def uid():
@@ -48,6 +48,8 @@ class SettingsTests(LedgerHTTPTestCase):
         self.assertEqual(self.read(path, other)["entries"][0]["amount"], 200)
         old = self.token
         self.token = self.call("POST", "login", self.credentials)["token"]
+        self.assertEqual(self.call("GET", home + "workspace", token=old)["entries"][0]["amount"], 200)
+        self.call("DELETE", "session", token=old)
         self.call("GET", home + "workspace", token=old, expect=401)
         links = self.call("GET", "family", token=self.token)["links"]
         self.assertEqual([item["id"] for item in links], [owner["id"]])
@@ -62,6 +64,7 @@ class SettingsTests(LedgerHTTPTestCase):
 
     def test_upgrade_v4_and_recovery(self):
         with closing(sqlite3.connect(self.app.path)) as db, db:
+            remove_v9(db)
             db.execute("DROP TABLE family_links")
             db.execute("DROP TABLE catalog")
             db.execute("PRAGMA user_version=4")
@@ -116,6 +119,7 @@ class SettingsTests(LedgerHTTPTestCase):
         original = self.read()
         # 模拟版本 7，只在测试服务的临时库中移除新表。
         with closing(sqlite3.connect(self.app.path)) as db, db:
+            remove_v9(db)
             db.execute("DROP TABLE entry_splits")
             db.execute("PRAGMA user_version=7")
         database.initialize(self.app.path, create=False)
@@ -327,6 +331,7 @@ class SettingsTests(LedgerHTTPTestCase):
         self.call("POST", "entries", old, self.token)
         version = self.read()["version"]
         with closing(sqlite3.connect(self.app.path)) as db, db:
+            remove_v9(db)
             db.execute("ALTER TABLE catalog DROP COLUMN icon")
             db.execute("""INSERT INTO catalog(family,scope,path)
                           SELECT space,'income','副业 / 小店' FROM identities""")

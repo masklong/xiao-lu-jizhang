@@ -110,7 +110,7 @@ struct TodoDetail: View {
             .ledgerMotion(.change, value: submitting?.request)
             .onChange(of: submitting != nil && store.todoState.queue.isEmpty) { _, ready in
                 guard ready, let command = submitting else { return }
-                if let workspace = store.workspace, command.confirmed(in: workspace, revision: item.plan.revision) {
+                if command.confirmed(todos: store.todos, entries: store.allEntries, revision: item.plan.revision) {
                     finished(command)
                     dismiss()
                 } else {

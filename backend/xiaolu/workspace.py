@@ -2,21 +2,13 @@
 
 import re
 
-from . import todos
+from . import authorization, todos
+from .spaces.access import BUSINESS
 from .changes import changed
 from .ledger import budgets, catalog, records
 from .ledger.queries import FIELDS, LEGACY_FIELDS, collection, record_change
 from .spaces.identity import Member
 from .validation import Failure, identifier
-
-
-# 历史接口使用主账本名展示家庭，授权只依赖身份关联。
-def linked_families(db, space):
-    rows = db.execute("""SELECT m.id,m.name,m.owner,m.family,b.name AS title
-        FROM family_links l JOIN members m ON m.id=l.member AND m.family=l.family
-        JOIN books b ON b.family=l.family AND b.isPrimary=1
-        WHERE l.space=? ORDER BY l.rowid""", (space,))
-    return [dict(dict(row), owner=bool(row["owner"])) for row in rows]
 
 
 def check_deletion_version(db, family, base):
@@ -58,28 +50,35 @@ def snapshot(db, family, base=None):
     return result
 
 
+def response(db, member, base):
+    # 受限视图不能和曾经完整可见的基线合并，写入条件仍用客户端提交的原始版本。
+    if member.permissions.issuperset(BUSINESS):
+        return snapshot(db, member.family, base)
+    return authorization.project(member, snapshot(db, member.family, "full"))
+
+
 def route(db, member: Member, method, path, body, if_match, base=None):
     family = member.family
     if method == "GET" and path == "/api/workspace":
-        return snapshot(db, family, base)
+        return response(db, member, base)
     if method == "POST" and path == "/api/workspace/todos":
         todos.change(db, member, body, if_match)
         # 完成可能同时改变待办与流水，不能只下发其中一项的增量。
         changed(db, family)
-        return snapshot(db, family, base)
+        return response(db, member, base)
     if method == "POST" and path == "/api/workspace/catalog":
         version = db.execute("SELECT workspace_version FROM families WHERE selector=?", (family,)).fetchone()[0]
         if base != version:
             raise Failure(409, "账本已变化，请刷新后重试")
         catalog.change(db, family, body)
         changed(db, family)
-        return snapshot(db, family, base)
+        return response(db, member, base)
     if method == "POST" and path == "/api/workspace/budgets/allocate":
         budgets.allocate_budgets(db, member, body, base)
-        return snapshot(db, family, base)
+        return response(db, member, base)
     if method == "POST" and path == "/api/workspace/budgets/copy":
         budgets.copy_budgets(db, member, body)
-        return snapshot(db, family, base)
+        return response(db, member, base)
 
     match = re.fullmatch(r"/api/(workspace/)?([a-z]+)(?:/([0-9a-fA-F-]{36}))?", path)
     if not match:
@@ -110,7 +109,7 @@ def route(db, member: Member, method, path, body, if_match, base=None):
         raise Failure(404, "接口不存在")
     records.write(db, member, method, resource, uid, body, if_match, legacy_book, split_edit=split_edit)
     if not legacy_book:
-        return snapshot(db, family, base)
+        return response(db, member, base)
     if method == "DELETE":
         return {}
     return dict(db.execute(f"SELECT {LEGACY_FIELDS} FROM entries WHERE family=? AND bookId=? AND id=?",

@@ -2,6 +2,7 @@ import Foundation
 
 // 当前访问的乐观更新、待核对请求和反馈必须整体释放。
 struct TodoState {
+    var standalone: TodoCollection?
     var queue: [TodoChange] = []
     var checks: [TodoChange] = []
     var rollback: TodoChange?
@@ -29,25 +30,28 @@ struct TodoCommand: Encodable {
     var occurrenceID: String { id + "/" + (due ?? "") }
 
     func confirmed(in workspace: LedgerWorkspace, revision: Int) -> Bool {
-        let todos = workspace.todos ?? TodoCollection()
+        confirmed(todos: workspace.todos ?? TodoCollection(), entries: workspace.entries, revision: revision)
+    }
+
+    func confirmed(todos: TodoCollection, entries: [Entry], revision: Int) -> Bool {
         let saved = todos.plans.first { $0.id == id }
         switch action {
         case .delete: return saved == nil
         case .undo:
             guard let open = todos.reopened?.first(where: { $0.id == occurrenceID && $0.request == request }) else { return false }
             if removeEntry == true {
-                return open.entryId == nil && !workspace.entries.contains { $0.id == entryId }
+                return open.entryId == nil && !entries.contains { $0.id == entryId }
             }
             return open.entryId == entryId
         case .reuse:
-            return workspace.entries.contains { $0.id == entryId } && todos.results.contains {
+            return entries.contains { $0.id == entryId } && todos.results.contains {
                 $0.request == request && $0.id == occurrenceID && $0.action == .record && $0.entryId == entryId
             }
         case .complete, .skip, .record:
             guard let result = todos.results.first(where: { $0.request == request }),
                   result.planId == id, result.due == due, result.action.rawValue == action.rawValue else { return false }
             if action != .record { return true }
-            guard let entry = workspace.entries.first(where: { $0.id == result.entryId }),
+            guard let entry = entries.first(where: { $0.id == result.entryId }),
                   let expense else { return false }
             return entry.expense && entry.amount == expense.amount && entry.bookId == expense.bookId
                 && entry.accountId == expense.accountId && entry.category == expense.category && entry.date == date
@@ -65,12 +69,38 @@ struct TodoCommand: Encodable {
 }
 
 extension Store {
-    var todos: TodoCollection { workspace?.todos ?? TodoCollection() }
+    var todos: TodoCollection { todoState.standalone ?? workspace?.todos ?? TodoCollection() }
+
+    // 无财务权限的待办没有伪造的主账本和版本，只按计划修订和办理请求核对结果。
+    func syncTasks(_ command: TodoCommand? = nil, revision: Int = 0) async throws {
+        struct Tasks: Decodable { let todos: TodoCollection }
+        guard allows(.todos), !allows(.read) else { throw Failure("待办权限已变化。") }
+        let expected = visit
+        let body = try command.map { try JSONEncoder().encode($0) }
+        let data = try await response("todos", command == nil ? "GET" : "POST", body, revision: revision > 0 ? revision : nil)
+        guard visit == expected else { throw CancellationError() }
+        guard let result = try? JSONDecoder().decode(Tasks.self, from: data), result.todos.valid,
+              result.todos.plans.allSatisfy({ $0.spec.expense == nil }),
+              result.todos.results.allSatisfy({ $0.entryId == nil }),
+              result.todos.reopened?.allSatisfy({ $0.entryId == nil }) != false else { throw Failure.invalidResponse }
+        todoState.standalone = result.todos
+        TodoReminders.shared.update(result.todos, space: reminderSpace, visit: expected.id)
+        if !todoState.checks.isEmpty {
+            let count = todoState.checks.filter { $0.command.confirmed(todos: todos, entries: [], revision: $0.item.plan.revision) }.count
+            todoState.notice = "本次核对已确认 \(count) 项，请查看最新待办。"
+            todoState.checks.removeAll()
+        }
+        if let command, !command.confirmed(todos: todos, entries: [], revision: revision) { throw Failure.invalidResponse }
+    }
 
     func submitTodo(_ command: TodoCommand, revision: Int, unverified: () -> Void = {}) async throws {
         let expected = visit
-        guard hasSpace, snapshot?.version != nil else { throw Failure("请升级记账服务并刷新后再使用待办。") }
+        guard hasSpace, snapshot?.version != nil || todoState.standalone != nil else { throw Failure("请升级记账服务并刷新后再使用待办。") }
         do {
+            if todoState.standalone != nil {
+                try await syncTasks(command, revision: revision)
+                return
+            }
             try await syncWorkspace(.todo(command, revision: revision)) { value in
                 guard command.confirmed(in: value, revision: revision) else { throw Failure.invalidResponse }
             }
@@ -82,7 +112,7 @@ extension Store {
                 unverified()
                 throw Failure("暂时无法核对结果，请联网后下拉刷新待办。")
             }
-            if failure.uncertainWrite, let workspace, command.confirmed(in: workspace, revision: revision) { return }
+            if failure.uncertainWrite, command.confirmed(todos: todos, entries: allEntries, revision: revision) { return }
             throw failure
         }
     }

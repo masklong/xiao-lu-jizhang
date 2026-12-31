@@ -2,13 +2,17 @@ import SwiftUI
 
 // 账户类型、分类与设备偏好在各空间使用相同的入口；云端管理和本机备份分开呈现。
 struct CatalogLinks: View {
+    @EnvironmentObject private var store: Store
+
     var body: some View {
-        NavigationLink {
-            CatalogManager(accounts: true)
-        } label: {
-            Label("账户类型管理", systemImage: "wallet.pass")
+        if store.allows(.assets) {
+            NavigationLink {
+                CatalogManager(accounts: true)
+            } label: {
+                Label("账户类型管理", systemImage: "wallet.pass")
+            }
+            .accessibilityIdentifier("settings.accounts")
         }
-        .accessibilityIdentifier("settings.accounts")
         NavigationLink {
             CatalogManager(accounts: false)
         } label: {
@@ -65,7 +69,7 @@ struct LocalSettings: View {
                     }
                     .accessibilityIdentifier("space.cloud")
                 } footer: {
-                    Text("切换空间不会上传或合并账目。卸载应用或丢失设备前请先备份。")
+                    Text("切换不会上传账目。如需复制，请进入目标云端空间，在设置中选择「复制本机账本到此空间」。卸载前请先备份。")
                 }
                 .listRowBackground(LedgerRowBackground(tone: .blue))
                 if store.hasLoadedEntries {

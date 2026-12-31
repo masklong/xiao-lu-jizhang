@@ -6,7 +6,7 @@ from contextlib import closing
 from uuid import uuid4
 
 from backend.xiaolu import database
-from .support import LedgerHTTPTestCase
+from .support import LedgerHTTPTestCase, remove_v9
 
 
 def uid():
@@ -107,6 +107,7 @@ class TodoTests(LedgerHTTPTestCase):
     def test_upgrade_v6(self):
         before = self.read()
         with closing(sqlite3.connect(self.app.path)) as db, db:
+            remove_v9(db)
             db.execute("DROP TABLE todo_plans")
             db.execute("DROP TABLE todo_results")
             db.execute("PRAGMA user_version=6")

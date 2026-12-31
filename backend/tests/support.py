@@ -26,10 +26,12 @@ class LedgerHTTPTestCase(unittest.TestCase):
         self.item = dict(id=str(uuid4()).upper(), amount=2180, kind="expense",
                          category="餐饮", date="2026-02-28", note="早餐")
 
-    def call(self, method, path, body=None, token="", expect=200, revision=None, base=None):
+    def call(self, method, path, body=None, token="", expect=200, revision=None, base=None, version=None):
         client = HTTPConnection(*self.app.server_address, timeout=5)
         try:
             headers = {"Authorization": "Bearer " + token}
+            if version:
+                headers["X-Access-Version"] = version
             if revision is not None:
                 headers["If-Match"] = f'"{revision}"'
             if base is not None:
@@ -44,3 +46,11 @@ class LedgerHTTPTestCase(unittest.TestCase):
             return data
         finally:
             client.close()
+
+
+def remove_v9(db):
+    # 模拟旧服务的磁盘结构，包括当时存放在成员行的唯一令牌摘要。
+    db.execute("""UPDATE members SET digest=(SELECT digest FROM sessions WHERE member=members.id LIMIT 1)
+                  WHERE id IN (SELECT member FROM sessions)""")
+    for table in ("sessions", "users", "profiles", "grants", "copy_receipts"):
+        db.execute(f"DROP TABLE {table}")

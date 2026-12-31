@@ -85,9 +85,11 @@ struct LedgerNavigation: ViewModifier {
         let landscape = height == .compact
         let layout = landscape ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(ZStackLayout(alignment: .bottom))
         return layout {
-            entry
-                .padding(.horizontal, compact ? 62 : 0)
-                .padding(.bottom, compact || landscape ? 0 : 68)
+            if store.allows(.write) {
+                entry
+                    .padding(.horizontal, compact ? 62 : 0)
+                    .padding(.bottom, compact || landscape ? 0 : 68)
+            }
             HStack(spacing: 10) {
                 destinations
                 if compact { Spacer(minLength: 0) }
@@ -95,7 +97,7 @@ struct LedgerNavigation: ViewModifier {
             }
         }
         // 保留展开时的安全区，避免滚到末行后因底栏回位再次遮住内容。
-        .frame(maxWidth: landscape ? 720 : 500, minHeight: landscape ? 60 : 118, alignment: .bottom)
+        .frame(maxWidth: landscape ? 720 : 500, minHeight: landscape || !store.allows(.write) ? 60 : 118, alignment: .bottom)
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -134,7 +136,7 @@ struct LedgerNavigation: ViewModifier {
     private var destinations: some View {
         HStack(spacing: 0) {
             ForEach(LedgerTab.allCases, id: \.self) { destination in
-                if !compact || destination == tab {
+                if (!compact || destination == tab) && (destination != .assets || store.allows(.assets)) {
                     item(destination).transition(.opacity)
                 }
             }
@@ -184,7 +186,7 @@ struct LedgerNavigation: ViewModifier {
 
     private var actions: some View {
         HStack(spacing: 0) {
-            if !compact {
+            if !compact && store.allows(.todos) {
                 Button(action: todos) {
                     Image(systemName: "checkmark.square.fill")
                         .font(.system(size: 22, weight: .medium))

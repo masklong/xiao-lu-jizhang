@@ -15,7 +15,7 @@ struct AssetDetail: View {
             if let account, let snapshot = store.snapshot, let balance = snapshot.assets.balances[id] {
                 let history = snapshot.accountHistory(for: account)
                 header(account, balance: balance)
-                actions(account, balance: balance, canDelete: history.isEmpty)
+                if store.allows(.write) { actions(account, balance: balance, canDelete: history.isEmpty) }
                 Section("余额变动 · 所有账本") {
                     ForEach(history) { item in
                         row(item)
@@ -79,7 +79,7 @@ struct AssetDetail: View {
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
-            if !account.archived {
+            if !account.archived && store.allows(.write) {
                 AssetActionStrip {
                     AssetShortcut(title: "调整余额", symbol: "slider.horizontal.3",
                                   id: "account.adjust", compact: true) {
@@ -143,7 +143,7 @@ struct AssetDetail: View {
             }
             HStack {
                 Text(item.caption).font(.subheadline).foregroundStyle(.secondary)
-                if let movement = item.movement {
+                if store.allows(.write), let movement = item.movement {
                     Spacer()
                     Button("撤销") { pending = .undo(movement) }
                         .buttonStyle(.borderless)

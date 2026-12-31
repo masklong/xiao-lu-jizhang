@@ -31,6 +31,8 @@ struct Entry: DatedResource {
     // 家庭成员标识只用于区分同名记账人，旧服务和已匿名化的数据没有该值。
     var memberId: String?
     var splits: [EntrySplit]?
+    // 服务端隐藏资产关联时，这笔流水只能看，不能覆盖原账户。
+    var locked: Bool?
 
     var parts: [EntrySplit] { splits ?? [EntrySplit(category: category, amount: amount)] }
     var categoryTitle: String { splits.map { category + " 等\($0.count)类" } ?? category }

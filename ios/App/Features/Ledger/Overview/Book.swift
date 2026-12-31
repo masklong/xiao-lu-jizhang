@@ -26,6 +26,7 @@ struct Book: View {
     @State private var receipt: LedgerReceipt?
     @State private var pendingReceipt: LedgerReceipt?
     @State private var startedRead = false
+    @State private var openedVisit: UUID?
 
     // 首次任务启动前处于等待态，避免先闪出一次失败提示。后台刷新保留当前页面。
     private enum ReadState { case waiting, slow, ready, retry }
@@ -102,8 +103,16 @@ struct Book: View {
         .ledgerScene()
         .toolbar(.hidden, for: .navigationBar)
         .task {
+            await Task.yield()
+            let visit = store.visit.id
+            openedVisit = visit
+            // 从设置切换空间时，旧弹层和新首页的生命周期会短暂重叠。
+            while store.busy {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            }
+            guard !Task.isCancelled, visit == store.visit.id else { return }
             startedRead = true
-            if !store.initialCancelled { await store.refresh() }
+            if !store.initialCancelled, store.snapshot == nil { await store.refresh() }
         }
         .onChange(of: tab) { _, new in
             if new != .details {
@@ -127,7 +136,10 @@ struct Book: View {
             if state == .active && !family && !store.initialCancelled { Task { await store.refresh() } }
         }
         .sheet(isPresented: $family, onDismiss: {
-            if store.hasSpace && !store.initialCancelled { Task { await store.refresh() } }
+            Task {
+                guard openedVisit == store.visit.id, !store.initialCancelled else { return }
+                await store.refresh()
+            }
         }) {
             if let session = store.session { FamilyView(session: session).ledgerSheet() }
             else if store.isLocal { LocalSettings().ledgerSheet() }
@@ -399,13 +411,17 @@ struct Book: View {
                         .disabled(store.busy)
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                         .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                            Button("再记一笔", systemImage: "plus.square.on.square") { repeatEntry(entry) }
-                                .tint(LedgerStyle.accent)
-                                .accessibilityIdentifier("book.repeat")
+                            if store.allows(.write) {
+                                Button("再记一笔", systemImage: "plus.square.on.square") { repeatEntry(entry) }
+                                    .tint(LedgerStyle.accent)
+                                    .accessibilityIdentifier("book.repeat")
+                            }
                         }
                         .swipeActions(allowsFullSwipe: false) {
-                            Button("删除", role: .destructive) { removing = entry }
-                                .disabled(store.busy || pendingRemoval != nil)
+                            if store.canEdit(entry) {
+                                Button("删除", role: .destructive) { removing = entry }
+                                    .disabled(store.busy || pendingRemoval != nil)
+                            }
                         }
                     }
                     .listRowBackground(LedgerRowBackground())
@@ -532,8 +548,10 @@ struct Book: View {
                     .frame(minHeight: 44).accessibilityIdentifier("book.latest")
             } else {
                 LedgerEmptyState(symbol: "book.closed", title: "还没有收支记录", message: "从一笔日常开销开始。")
-                Button("记一笔") { startEntry() }
-                    .ledgerPrimaryButton().disabled(store.busy).accessibilityIdentifier("book.firstEntry")
+                if store.allows(.write) {
+                    Button("记一笔") { startEntry() }
+                        .ledgerPrimaryButton().disabled(store.busy).accessibilityIdentifier("book.firstEntry")
+                }
             }
         }
         .buttonStyle(.borderless)
