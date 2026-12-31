@@ -15,6 +15,11 @@ services:
   proxy:
     ports: !override
       []
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /data/caddy/pki/authorities/local/root.crt"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
   restored:
     build: .
     volumes:
@@ -33,7 +38,7 @@ trap cleanup EXIT
 docker compose up --build --wait --wait-timeout 90 api proxy
 docker compose exec -T proxy cat /data/caddy/pki/authorities/local/root.crt > "$tmp/root.crt"
 docker compose exec -T -e "CA=$(cat "$tmp/root.crt")" api python - <<'PYTHON'
-import http.client, ssl, socket, os, json
+import http.client, ssl, socket, os, json, time
 from uuid import uuid4
 
 ctx = ssl.create_default_context(cadata=os.environ["CA"])
@@ -56,7 +61,17 @@ def request(path, data=None, token="", version=None, access=None, method=None, e
         conn.close()
 
 
-assert request("health")["status"] == "ok"
+# 首次生成根证书后 Caddy 可能还没有监听 443。只重试首次探活的连接拒绝，
+# 证书错误、响应不符和之后的所有业务请求仍立即失败。
+deadline = time.monotonic() + 15
+while True:
+    try:
+        assert request("health")["status"] == "ok"
+        break
+    except ConnectionRefusedError:
+        if time.monotonic() >= deadline:
+            raise
+        time.sleep(0.25)
 assert request("setup") == {"requiresCreateKey": False}
 token = request("create", {"name":"测试成员"})["token"]
 initial = request("workspace", token=token, version="full")["version"]
