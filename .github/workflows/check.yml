@@ -17,7 +17,13 @@ jobs:
         run: ./verify-deployment.sh
   ios:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, concurrent, flows-a, flows-b, compact]
+    env:
+      SUITE: ${{ matrix.suite }}
     defaults:
       run:
         working-directory: ios
@@ -43,10 +49,53 @@ jobs:
                     if item["name"].startswith("iPhone")]
           print(phones[0]["udid"])
           ')
+          if [[ "$SUITE" == compact ]]; then
+            simulator=$(xcrun simctl create "Ledger SE" com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation)
+          fi
           xcrun simctl bootstatus "$simulator" -b
           xcrun simctl list devices booted
           echo "SIMULATOR_ID=$simulator" >> "$GITHUB_ENV"
-      - name: Run tests against an isolated API on an iPhone simulator
-        run: PYTHON="$(command -v python)" ./test.sh "$SIMULATOR_ID"
+      - name: Run isolated regression suite
+        run: |
+          export PYTHON="$(command -v python)"
+          case "$SUITE" in
+            core) ./test.sh "$SIMULATOR_ID" -only-testing:FamilyLedgerTests ;;
+            concurrent) ./test.sh "$SIMULATOR_ID" -only-testing:FamilyLedgerUITests/ConcurrentEntryTests ;;
+            flows-*)
+              # Two complementary sets. A newly added test runs in B unless selected by A.
+              options=()
+              if [[ "$SUITE" == flows-a ]]; then flag=only; else
+                flag=skip
+                options+=(-skip-testing:FamilyLedgerTests -skip-testing:FamilyLedgerUITests/ConcurrentEntryTests)
+              fi
+              while read -r test; do
+                options+=("-$flag-testing:FamilyLedgerUITests/LedgerFlowTests/$test")
+              done < <(sed -nE 's/^[[:space:]]*func (test[A-Za-z0-9_]+)\(.*/\1/p' UITests/LedgerFlowTests.swift | awk 'NR % 2')
+              ./test.sh "$SIMULATOR_ID" "${options[@]}" ;;
+            compact)
+              ./test.sh "$SIMULATOR_ID" \
+                -only-testing:FamilyLedgerUITests/ConcurrentEntryTests/testSplitExpense \
+                -only-testing:FamilyLedgerUITests/LedgerFlowTests/testEntryCorrectionsAndHiddenAmounts \
+                -only-testing:FamilyLedgerUITests/LedgerFlowTests/testNonFinancialFamilyTasks \
+                -only-testing:FamilyLedgerUITests/LedgerFlowTests/testLocalLargeTextAndDarkSettings ;;
+          esac
       - name: Verify unsigned iPhone release and Core isolation
+        if: matrix.suite == 'core' && !cancelled()
         run: ./verify-release.sh
+      - name: Verify background delivery and the local notification queue
+        if: matrix.suite == 'compact' && !cancelled()
+        run: |
+          export PYTHON="$(command -v python)"
+          TEST_RUNNER_LEDGER_LIVE_REMINDER_TEST=background ./test.sh "$SIMULATOR_ID" \
+            -only-testing:FamilyLedgerUITests/ConcurrentEntryTests/testLiveTodoReminder
+          TEST_RUNNER_LEDGER_LIVE_REMINDER_TEST=queues ./test.sh "$SIMULATOR_ID" \
+            -only-testing:FamilyLedgerTests/LocalLedgerTests/testLocalNotificationSurvivesCloudLogout
+      - name: Verify cold launch from a local notification
+        if: matrix.suite == 'compact' && !cancelled()
+        run: |
+          export PYTHON="$(command -v python)"
+          session_id=$(uuidgen)
+          xcrun simctl spawn "$SIMULATOR_ID" launchctl setenv LEDGER_TEST_SESSION "$session_id"
+          trap 'xcrun simctl spawn "$SIMULATOR_ID" launchctl unsetenv LEDGER_TEST_SESSION' EXIT
+          TEST_RUNNER_LEDGER_TEST_SESSION="$session_id" TEST_RUNNER_LEDGER_LIVE_REMINDER_TEST=cold \
+            ./test.sh "$SIMULATOR_ID" -only-testing:FamilyLedgerUITests/ConcurrentEntryTests/testLiveTodoReminder

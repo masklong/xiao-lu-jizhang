@@ -83,7 +83,7 @@ struct EntryEditor: View {
                         .safeAreaInset(edge: .top, spacing: 0) {
                             VStack(spacing: 0) {
                                 // 方向切换不跟随键盘避让、分类网格增减或滚动偏移移动。
-                                direction
+                                direction.disabled(pending != nil)
                                 status(invalidLink, categoryIssue: invalidCategory, proxy: proxy).transition(.ledgerReveal)
                             }
                             .ledgerMotion(.feedback, value: verifying)
