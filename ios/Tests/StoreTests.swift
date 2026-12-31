@@ -53,32 +53,17 @@ final class StoreTests: XCTestCase {
         return (try JSONSerialization.data(withJSONObject: payload), http)
     }
 
-    func testSetupDoesNotSendCredentialsOrBlockLoginOnOlderServers() async throws {
-        var calls = 0
-        let store = Store(load: { nil }, save: { _ in XCTFail() }) { request in
-            calls += 1
-            XCTAssertEqual(request.url?.path, "/api/setup")
-            XCTAssertEqual(request.httpMethod, "GET")
+    func testPersonalLoginRejectsFamilyCredentials() async throws {
+        var saved: Session?
+        let store = Store(load: { nil }, save: { saved = $0 }) { request in
+            XCTAssertEqual(request.url?.path, "/api/login")
             XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
-            XCTAssertNil(request.httpBody)
-            if calls == 1 { return try self.response(request, ["requiresCreateKey": true]) }
-            if calls == 2 { return try self.response(request, ["requiresCreateKey": "true"]) }
-            return try self.response(request, ["error": "旧服务"], status: 401)
+            return try self.response(request, self.authentication())
         }
-        let required = await store.requiresCreateKey(at: address)
-        let malformed = await store.requiresCreateKey(at: address)
-        let old = await store.requiresCreateKey(at: address)
-        XCTAssertEqual(required, true)
-        XCTAssertNil(malformed)
-        XCTAssertNil(old)
-        XCTAssertNil(store.error)
-        XCTAssertFalse(store.busy)
-        let signedIn = Store(load: owner, save: { _ in XCTFail() }) { _ in
-            XCTFail("登录后不再访问其他服务")
-            throw URLError(.badURL)
-        }
-        let ignored = await signedIn.requiresCreateKey(at: address)
-        XCTAssertNil(ignored)
+        await store.run { try await store.login(address, username: "Lin", password: "test-only", register: false) }
+        XCTAssertNil(store.session)
+        XCTAssertNil(saved)
+        XCTAssertNotNil(store.error)
     }
 
     func testStaleDeletionWarningPreservesFamilyAndSession() async throws {
@@ -138,7 +123,7 @@ final class StoreTests: XCTestCase {
             let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
             switch path {
             case "/api/create":
-                XCTAssertEqual(body, ["name": "爸爸", "createKey": "测试密钥"])
+                XCTAssertEqual(body, ["name": "爸爸"])
             case "/api/join":
                 XCTAssertEqual(body, ["name": "妈妈", "code": self.invite])
             case "/api/recover":
@@ -148,11 +133,11 @@ final class StoreTests: XCTestCase {
             }
             return try self.response(request, self.authentication(owner: path != "/api/join"))
         }
-        try await store.enter(address + "/api", " 爸爸 ", nil, createKey: "测试密钥")
+        try await store.enter(address + "/api", " 爸爸 ", nil)
         XCTAssertEqual(saved?.recoveryCode, recovery)
         store.leave()
         XCTAssertNil(saved)
-        try await store.enter(address, "妈妈", invite.lowercased(), createKey: "不应发送")
+        try await store.enter(address, "妈妈", invite.lowercased())
         XCTAssertEqual(store.session?.owner, false)
         XCTAssertNil(saved?.recoveryCode)
         store.leave()
@@ -315,6 +300,46 @@ final class StoreTests: XCTestCase {
         XCTAssertFalse(store.hasLoadedEntries)
         XCTAssertTrue(store.entries.isEmpty)
         XCTAssertFalse(store.busy)
+    }
+
+    // 进入家庭再返回时，令牌和会话字段可以完全相同，旧请求依然属于上一次访问。
+    func testPreviousVisitCannotPublishOrRevokeAfterRoundTrip() async throws {
+        let link = FamilyLink(id: guestID, name: "小安", family: "AABBCCDD", owner: false, title: "家庭账本")
+        let keys = FamilyKeys(code: invite, recoveryCode: nil, pending: nil, selectedBookID: nil)
+        let personal = Session(base: try Session.apiBase(address), token: token, code: "", name: "小林",
+                               owner: true, personal: true, savedKeys: [guestID: keys])
+        for status in [200, 401] {
+            var changeSpace: () throws -> Void = {}
+            var saved: Session?
+            let store = Store(load: { personal }, save: { saved = $0 }) { request in
+                if request.url?.path == "/api/family" {
+                    let info: [String: Any] = [
+                        "name": "小林", "owner": true,
+                        "links": [["id": self.guestID, "name": "小安", "family": "AABBCCDD",
+                                   "owner": false, "title": "家庭账本"]],
+                        "members": [["id": self.ownerID, "name": "小林", "owner": true, "current": true]]
+                    ]
+                    return try self.response(request, info, status: 200)
+                }
+                XCTAssertEqual(request.url?.path, "/api/workspace")
+                try changeSpace()
+                if status == 401 { return try self.response(request, ["error": "失效"], status: 401) }
+                return try self.response(request, self.workspace([self.record()]))
+            }
+            try await store.loadFamily()
+            changeSpace = { [weak store] in
+                try store?.switchFamily(link)
+                try store?.returnToPersonal()
+            }
+            do {
+                try await store.syncWorkspace()
+                XCTFail("上次访问的结果必须丢弃")
+            } catch is CancellationError {}
+            XCTAssertEqual(saved, personal)
+            XCTAssertEqual(store.session, personal)
+            XCTAssertNil(store.snapshot)
+            XCTAssertNil(store.lastSync)
+        }
     }
 
     func testTimeoutDoesNotReplayMutation() async throws {
@@ -484,20 +509,20 @@ extension StoreTests {
         var saved: Session?
         var reject = true
         let store = Store(load: { nil }, save: { saved = $0 }) { request in
-            if reject { return try self.response(request, ["error": "需密钥"], status: 403) }
+            if reject { return try self.response(request, ["error": "旧版服务"], status: 403) }
             return try self.response(request, self.authentication(owner: request.url?.path != "/api/join"))
         }
         do {
             try await store.enter(address, "爸爸", nil)
-            XCTFail("缺少密钥应拒绝创建")
+            XCTFail("旧服务拒绝时应提示升级")
         } catch let failure as Failure {
             XCTAssertEqual(failure.status, 403)
-            XCTAssertTrue(failure.message.contains("密钥"))
+            XCTAssertTrue(failure.message.contains("升级"))
         }
         XCTAssertFalse(store.showRecoveryReminder)
         XCTAssertNil(saved)
         reject = false
-        try await store.enter(address, "爸爸", nil, createKey: "测试密钥")
+        try await store.enter(address, "爸爸", nil)
         XCTAssertTrue(store.showRecoveryReminder)
         store.deferRecoveryReminder()
         XCTAssertFalse(store.showRecoveryReminder)

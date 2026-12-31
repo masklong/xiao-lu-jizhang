@@ -5,7 +5,13 @@ cd "$(dirname "$0")"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
 python="${PYTHON:-python3}"
-if [[ -z "${PYTHON:-}" ]] && command -v python3.12 >/dev/null; then python=python3.12; fi
+if [[ -z "${PYTHON:-}" ]]; then
+    if [[ -x ../.venv/bin/python ]]; then
+        python="$(cd .. && pwd)/.venv/bin/python"
+    elif command -v python3.12 >/dev/null; then
+        python=python3.12
+    fi
+fi
 simulator="${1:?请传入 iPhone 模拟器 UDID}"
 shift
 xcodegen generate
@@ -23,7 +29,7 @@ import time
 from contextlib import closing
 from uuid import UUID
 
-from backend.server import Handler, ledger, make_server
+from backend.server import Handler, make_server
 
 
 class RecoveryHandler(Handler):
@@ -73,8 +79,6 @@ class RecoveryHandler(Handler):
     def read_body(self):
         body = super().read_body()
         if getattr(self, "probe", False) and self.path == "/api/create":
-            if not body.get("createKey"):
-                raise ledger.Failure(403, "测试建家密钥")
             self.server.offline.clear()
             self.server.read_steps = iter(("slow", "normal", "normal", "unavailable"))
         return body
@@ -93,7 +97,7 @@ simulator = str(UUID(sys.argv[1])).upper()
 
 # 服务构造完成即持有监听端口，不依赖子进程启动速度或临时文件轮询。
 with tempfile.TemporaryDirectory() as folder:
-    os.environ.update(DB_PATH=os.path.join(folder, "test.db"), LEDGER_CREATE_KEY="")
+    os.environ.update(DB_PATH=os.path.join(folder, "test.db"), LEDGER_REQUIRE_EXISTING="0")
     with make_server("127.0.0.1", 0) as server:
         server.offline = threading.Event()
         server.read_steps = iter(())

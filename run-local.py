@@ -20,13 +20,13 @@ def main():
     if not hasattr(hashlib, "scrypt"):
         parser.error("此 Python 缺少邀请码验证能力，请使用 Python 3.12 运行")
 
-    # 固定使用仓库内的开发库，避免继承生产数据库路径或建家密钥。
+    # 固定使用仓库内的开发库，避免继承生产数据库路径或挂载限制。
     os.umask(0o077)
     database = Path(__file__).resolve().with_name("local.sqlite3")
     if database.is_symlink():
         parser.error("本地账本不能是符号链接")
     os.environ["DB_PATH"] = str(database)
-    os.environ.pop("LEDGER_CREATE_KEY", None)
+    os.environ.pop("LEDGER_REQUIRE_EXISTING", None)
 
     try:
         signal.signal(signal.SIGTERM, signal.default_int_handler)

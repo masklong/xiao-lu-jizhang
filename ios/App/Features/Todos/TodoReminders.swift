@@ -1,0 +1,144 @@
+import Foundation
+import UserNotifications
+import Combine
+
+extension Session {
+    // 个人账本或独立家庭使用主入口，关联家庭按成员身份分开。通知不携带凭据。
+    var reminderSpace: String { link?.id ?? "home" }
+}
+
+struct TodoReminder: Equatable {
+    let identifier, title, due: String
+    let date: Date
+
+    // 给系统队列留出余量。按提前天数定位首个可能触发的日期，避免逐日扫描历史。
+    static let capacity = 60
+
+    static func upcoming(_ todos: TodoCollection, space: String, now: Date) -> [Self] {
+        let calendar = Calendar(identifier: .gregorian)
+        let done = todos.handled
+        var candidates = [Self]()
+        for plan in todos.plans where plan.state == .active {
+            guard let advance = plan.spec.advance,
+                  let from = calendar.date(byAdding: .day, value: advance, to: now) else { continue }
+            let items = plan.pending(today: LedgerDate.key(from), handled: done, future: capacity, includePast: false)
+            for item in items {
+                guard let fire = item.fireDate(calendar: calendar), fire > now else { continue }
+                candidates.append(Self(identifier: "todo/" + space + "/" + item.id, title: plan.spec.title,
+                                       due: item.due, date: fire))
+            }
+        }
+        candidates.sort { ($0.date, $0.identifier) < ($1.date, $1.identifier) }
+        return Array(candidates.prefix(capacity))
+    }
+
+    var request: UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        // 锁屏只展示事项和到期日，切换金额隐私设置时也不会留下旧金额。
+        content.body = "到期日 " + due + "，轻点查看待办。"
+        content.sound = .default
+        let fields = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: fields, repeats: false)
+        return UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+    }
+}
+
+// 系统队列按设备共享。串行核对，取消时等上一次添加结束，避免退出后旧提醒重新出现。
+@MainActor
+final class TodoReminders: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
+    static let shared = TodoReminders()
+    private let center = UNUserNotificationCenter.current()
+    private var work: Task<Void, Never>?
+    @Published var destination: String?
+    @Published private(set) var message: String?
+    @Published private(set) var denied = false
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound, .list]
+    }
+
+    // iOS 18 的回调会触发 UIKit 恢复窗口。异步协议桥接可能在后台结束，显式在主线程完成。
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                             didReceive response: UNNotificationResponse,
+                                             withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
+        let id = response.notification.request.identifier
+        Task { @MainActor in
+            if id.hasPrefix("todo/") { self.destination = id }
+            completionHandler()
+        }
+    }
+
+    func authorize() async {
+        do {
+            _ = try await center.requestAuthorization(options: [.alert, .sound])
+        } catch {
+            message = "无法申请通知权限，请在系统设置中检查。"
+        }
+    }
+
+    func update(_ todos: TodoCollection?, space: String?, removing: Set<String> = []) {
+        let previous = work
+        work = Task {
+            await previous?.value
+            await reconcile(todos, space: space, removing: removing)
+        }
+    }
+
+    private func reconcile(_ todos: TodoCollection?, space: String?, removing: Set<String>) async {
+        let pending = await center.pendingNotificationRequests()
+        let delivered = await center.deliveredNotifications()
+        func removed(_ id: String) -> Bool {
+            id.hasPrefix("todo/") && (space == nil || removing.contains(where: { id.hasPrefix("todo/" + $0 + "/") }))
+        }
+        let expired = pending.map(\.identifier).filter(removed)
+        center.removePendingNotificationRequests(withIdentifiers: expired)
+        center.removeDeliveredNotifications(withIdentifiers: delivered.map { $0.request.identifier }.filter(removed))
+        guard let space, let todos else { return }
+        let settings = await center.notificationSettings()
+        let allowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
+        denied = settings.authorizationStatus == .denied
+        let enabled = todos.plans.contains { $0.spec.minute != nil && $0.state == .active }
+        message = !allowed && enabled ? "通知未开启，待办仍会保留在列表中。" : nil
+
+        let prefix = "todo/" + space + "/"
+        let now = Date()
+        let future = allowed ? await Self.schedule(todos, space: space, now: now) : []
+        let current = pending.filter { $0.identifier.hasPrefix(prefix) }
+        let others = pending.filter { !$0.identifier.hasPrefix(prefix) && !removed($0.identifier) }
+        let candidates = future.map(\.request) + others.filter { $0.identifier.hasPrefix("todo/") }
+        let nearest = candidates.sorted {
+            ($0.trigger?.nextDate ?? .distantFuture) < ($1.trigger?.nextDate ?? .distantFuture)
+        }.prefix(max(0, TodoReminder.capacity - others.filter { !$0.identifier.hasPrefix("todo/") }.count))
+        let ids = Set(nearest.map(\.identifier))
+        let stale = pending.map(\.identifier).filter { $0.hasPrefix("todo/") && !ids.contains($0) }
+        center.removePendingNotificationRequests(withIdentifiers: stale)
+        let done = todos.handled
+        let plans = Set(todos.plans.filter { $0.state == .active }.map(\.id))
+        let obsolete = delivered.map { $0.request.identifier }.filter { id in
+            guard id.hasPrefix(prefix) else { return false }
+            let key = String(id.dropFirst(prefix.count))
+            return done.contains(key) || !plans.contains(String(key.prefix(36)))
+        }
+        center.removeDeliveredNotifications(withIdentifiers: obsolete)
+
+        for request in nearest where request.identifier.hasPrefix(prefix) {
+            if current.contains(where: { $0.identifier == request.identifier && $0.content.title == request.content.title
+                && $0.trigger?.nextDate == request.trigger?.nextDate }) { continue }
+            do {
+                try await center.add(request)
+            } catch {
+                message = "部分提醒安排失败，请下拉刷新重试。"
+            }
+        }
+    }
+
+    @concurrent private static func schedule(_ todos: TodoCollection, space: String, now: Date) async -> [TodoReminder] {
+        TodoReminder.upcoming(todos, space: space, now: now)
+    }
+}
+
+private extension UNNotificationTrigger {
+    var nextDate: Date? { (self as? UNCalendarNotificationTrigger)?.nextTriggerDate() }
+}

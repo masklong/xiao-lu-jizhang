@@ -2,10 +2,14 @@ services:
   api:
     build: .
     environment:
-      LEDGER_CREATE_KEY: ${LEDGER_CREATE_KEY:-}
+      LEDGER_REQUIRE_EXISTING: "1"
     restart: unless-stopped
     volumes:
-      - ledger:/data
+      - type: bind
+        source: ${LEDGER_DATA_DIR:?Set LEDGER_DATA_DIR on retained storage}
+        target: /data
+        bind:
+          create_host_path: false
     read_only: true
     tmpfs:
       - /tmp
@@ -34,6 +38,5 @@ services:
       api:
         condition: service_healthy
 volumes:
-  ledger:
   certificates:
   config:

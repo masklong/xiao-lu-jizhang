@@ -355,3 +355,35 @@ extension WorkspaceTests {
         XCTAssertEqual(store.budgets, copied.budgets)
     }
 }
+
+extension WorkspaceTests {
+    func testAllocationReadBackNeverReplaysChanges() async throws {
+        let initial = fixture()
+        let total = try XCTUnwrap(initial.budgets.first)
+        let category = LedgerBudget(bookId: home.id, period: total.period, category: "餐饮", amount: 12345, revision: 1)
+        let source = BudgetAllocation(total: total, categories: [], choices: ["餐饮"])
+        let parts = [EntrySplit(category: "餐饮", amount: 12345)]
+        var current = try object(initial)
+        current["version"] = UUID().uuidString.lowercased()
+        current["budgets"] = try [total, category].map(object)
+        for conflict in [false, true] {
+            var methods: [String] = []
+            let store = Store(load: session, save: { _ in }) { request in
+                methods.append(try XCTUnwrap(request.httpMethod))
+                if request.httpMethod == "POST" {
+                    XCTAssertEqual(request.url?.lastPathComponent, "allocate")
+                    if conflict { return try self.reply(request, Data("{}".utf8), status: 409) }
+                    throw URLError(.timedOut)
+                }
+                return try self.reply(request, JSONSerialization.data(withJSONObject: current))
+            }
+            try store.apply(WorkspaceSnapshot(initial, version: UUID()))
+            await store.runSaving { try await store.allocate(source, parts: parts) }
+            XCTAssertEqual(methods, ["POST", "GET"])
+            XCTAssertEqual(store.budgets, [total, category])
+            XCTAssertEqual(store.error != nil, conflict)
+            await store.runSaving { try await store.allocate(source, parts: parts) }
+            XCTAssertEqual(methods, ["POST", "GET"])
+        }
+    }
+}

@@ -2,34 +2,49 @@
 
 `ios/project.yml` 中的 `LEDGER_SERVER` 是真机和发行构建首次登录的默认地址。Debug 模拟器继续预填本机地址。已登录设备始终使用钥匙串中保存的服务地址，变更默认值不会把已有数据或令牌发送到另一台服务器。
 
+升级前备份数据库。版本 8 增加支出拆分表，旧流水不变。先更新服务，再更新客户端，旧客户端会把拆分金额全部归入首项分类。版本 7 新增待办计划和处理记录，升级后检查健康接口与原有账目。完整恢复待办需要数据库备份，Excel 仅包含已生成的流水。版本 6 在版本 5 的空间设置上增加图标，并将二级收入转成独立一级分类。首次启动后核对收入金额、分类名称和历史一级支出。先更新服务，再更新客户端。镜像构建会安装 `backend/requirements.txt` 中的 Excel 和图片校验依赖。反向代理需同步更新 `Caddyfile`，允许普通及关联家庭的 Excel 预览和导入请求上传 8 MiB 文件，其他 API 的服务端请求体上限仍为 16 KiB。
+
+## 先准备独立数据盘
+
+两个 Compose 配置均要求提供 `LEDGER_DATA_DIR`，将其中的 `ledger.db` 挂载到容器。部署服务只打开已有数据库，缺少目录、文件或账本表会启动失败。开发脚本仍用本机测试库。
+
+1. 选择独立的持久化块存储，**关闭随实例释放**，记录云盘 ID、文件系统 UUID 和可用区。挂载到 `/mnt/ledger`，配置按 UUID 自动挂载并让 Docker 在挂载之后启动。使用支持 SQLite 文件锁的本地文件系统，单机读写。不要格式化已有盘。
+2. 首次准备空盘时执行 `mountpoint -q /mnt/ledger && sudo install -d -m 700 -o 10001 -g 10001 /mnt/ledger/data`。数据目录只供记账服务使用。下文示例均使用此路径。
+3. **已有 Docker 卷迁移**时，更新配置和代码前先停止外部写入，用旧项目的 `./backup.sh` 获取一致性备份并异机保存，停止旧服务，保留原卷。按下文配置新项目，跳过空库初始化，按「恢复到新项目」导入备份。核对家庭、流水和余额后再放开写入。
+4. **更换服务器**时，先确认旧机停止写入，卸载并重新挂载同一块保留盘，核对云盘 ID、挂载和文件权限。使用原域名及配置直接启动服务，无需重新初始化或导入。销毁旧实例前验证新机登录和读写。应用无法控制云平台的磁盘删除策略，必须另存异机备份。
+
 ## 独占 80 和 443 端口
 
 使用安装了 Docker Engine 和 Compose v2 的 Linux 主机。将子域名的 A 记录指向公网 IP，若存在 AAAA 记录也需确保 IPv6 可访问。中国内地节点需确认域名备案等要求。安全组与防火墙允许 TCP 80、443，SSH 仅允许管理地址，8000 保持关闭。确保 80、443 空闲，已有反向代理时先整合配置，避免中断其他站点。
 
-在服务器项目根目录首次部署时，将示例域名换成实际域名，只填主机名。保持此目录名不变，Compose 根据项目名确定数据库卷。
+在服务器项目根目录首次部署时，将示例域名换成实际域名，只填主机名。数据库位置由独立盘目录决定。
 
 ```bash
-# 首次初始化，已有配置时只检查并补齐缺项，避免重置密钥。
+# 首次初始化，已有配置时只检查并补齐缺项。
 if [ ! -e .env ]; then
   umask 077
-  printf 'DOMAIN=ledger.example.com\nLEDGER_CREATE_KEY=%s\n' "$(openssl rand -hex 16)" > .env
+  printf 'DOMAIN=ledger.example.com\nLEDGER_DATA_DIR=/mnt/ledger/data\n' > .env
 fi
 docker compose config -q
+docker compose build api
+# 仅首次空库执行以下两行。已有库和迁移场景跳过。
+mountpoint -q /mnt/ledger || exit 1
+docker compose run --rm -T api python -c 'import os; from xiaolu import database; path=os.environ["DB_PATH"]; open(path,"xb").close(); database.initialize(path)'
 docker compose up -d --build
 docker compose ps
 docker compose logs --tail=50 proxy api
 curl -fsS https://ledger.example.com/api/health
 ```
 
-家庭私用时请在开放公网前设置独立的 `LEDGER_CREATE_KEY`。未配置时允许任何人创建家庭。只有首次创建家庭需要建家密钥，日常邀请仅分享邀请码。不要将 .env 或未脱敏的 Compose 配置输出提交到仓库。
+任何能访问服务的人都可注册个人账号或创建新家庭，不能据此读取已有账本。私用部署建议在网关限制访问来源，并对注册和登录限流。应用分发方式无法限制公网 API 访问。
 
 Caddy 自动申请与续签证书。首次启动需等待健康检查与证书签发。用两台手机创建和加入同一家庭，分别验证新增、修改、删除及刷新。邀请码等同于账本访问凭证，仅在家人间私下传递。建议在阿里云 WAF 对创建和加入接口设置请求频率限制。
 
 ## 复用已有的 Caddy 网关
 
-当宿主机已有其他 HTTPS 站点时，使用 `compose.shared.yaml`。它继承 API 的健康检查、只读根目录和账本卷，仅启动 `xiaolu-ledger-api`，不占用宿主机端口。该服务名在网关所连的 Docker 网络内须唯一。
+当宿主机已有其他 HTTPS 站点时，使用 `compose.shared.yaml`。它继承 API 的健康检查、只读根目录和数据盘挂载，仅启动 `xiaolu-ledger-api`，不占用宿主机端口。该服务名在网关所连的 Docker 网络内须唯一。
 
-在**全新目录**中准备部署文件并生成受保护的配置。示例中的主机名和网关网络名要替换为实际值。已有目录保留原有配置、项目名和数据卷，不重新生成密钥。
+在**全新目录**中准备部署文件并生成受保护的配置。示例中的主机名和网关网络名要替换为实际值。已有目录保留原有配置，添加独立数据盘目录。
 
 ```sh
 set -eu
@@ -39,16 +54,20 @@ umask 077
   echo 'DOMAIN=ledger.example.com'
   echo 'GATEWAY_NETWORK=existing_gateway_network'
   echo 'COMPOSE_FILE=compose.shared.yaml'
-  printf 'LEDGER_CREATE_KEY=%s\n' "$(openssl rand -hex 16)"
+  echo 'LEDGER_DATA_DIR=/mnt/ledger/data'
 } > .env
 docker compose config -q
+docker compose build xiaolu-ledger-api
+# 仅首次空库执行以下两行。已有库和迁移场景跳过。
+mountpoint -q /mnt/ledger || exit 1
+docker compose run --rm -T xiaolu-ledger-api python -c 'import os; from xiaolu import database; path=os.environ["DB_PATH"]; open(path,"xb").close(); database.initialize(path)'
 docker compose up -d --build --wait xiaolu-ledger-api
 docker compose ps
 ```
 
 将仓库的 `Caddyfile` 作为独立站点片段导入已有网关。把 `{$DOMAIN}` 渲染为指定域名，把 `{$LEDGER_UPSTREAM:api:8000}` 渲染为 `xiaolu-ledger-api:8000`，或在网关进程中设置这两个变量。项目的 .env 不会自动传给独立网关。保留 `/api` 前缀以及认证、版本和条件请求头。替换前备份原片段，比较适配后的配置，确保只改目标站点，验证通过后热加载。若域名切换失败，恢复原片段和原服务并复验。
 
-确认 HTTPS 首页显示小鹿记账、`/api/health` 返回正常、匿名读取 `/api/workspace` 返回 401，建家密钥缺失时返回 403。用临时家庭验证两名成员的同步及版本冲突，验收后注销临时成员和临时家庭。公网测试还需从客户端实际访问，服务器本机健康检查无法代替。
+确认 HTTPS 首页显示小鹿记账、`/api/health` 返回正常、匿名读取 `/api/workspace` 返回 401，仅凭昵称可创建新家庭。用临时家庭验证两名成员的同步及版本冲突，验收后注销临时成员和临时家庭。公网测试还需从客户端实际访问，服务器本机健康检查无法代替。
 
 共享网关模式下用 `./backup.sh xiaolu-ledger-api` 备份。下文恢复命令中的服务名 `api` 也替换为 `xiaolu-ledger-api`。切换服务时先核对数据库版本，在使用支持该版本的服务端代码前不要回退镜像或覆盖原卷。
 
@@ -60,11 +79,11 @@ docker compose ps
 15 3 * * * /opt/ledger/backup.sh
 ```
 
-备份包含家庭隐私。定期加密复制到异机，检查任务结果、剩余空间与保留期限。升级前备份并核对 [数据迁移说明](backend/API.md#从首版升级)，更新代码后运行 `docker compose up -d --build` 并复查健康接口。切勿执行 `docker compose down -v`，它会删除数据卷。
+备份包含家庭隐私。定期加密复制到异机，检查任务结果、剩余空间与保留期限。升级前备份并核对 [数据迁移说明](backend/API.md#从首版升级)，更新代码后运行 `docker compose up -d --build` 并复查健康接口。切勿执行 `docker compose down -v`，它会删除项目管理的卷（包括证书）。
 
 ## 恢复到新项目
 
-把相同版本源码和 .env 放到新目录，确保使用全新 Compose 项目名与空卷。先在新目录执行以下命令，替换备份路径。目标数据库存在时命令会拒绝写入。
+把相同版本源码和 .env 放到新目录，确保使用独立数据盘上的空目录并核对挂载。先在新目录执行以下命令，替换备份路径。目标数据库存在时命令会拒绝写入。
 
 ```bash
 docker compose build api

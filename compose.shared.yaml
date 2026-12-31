@@ -8,8 +8,6 @@ services:
       context: .
       args:
         PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.13-slim}
-    environment:
-      LEDGER_CREATE_KEY: ${LEDGER_CREATE_KEY:?Set LEDGER_CREATE_KEY}
     networks: [gateway]
     mem_limit: 256m
     pids_limit: 64
@@ -23,5 +21,3 @@ networks:
   gateway:
     external: true
     name: ${GATEWAY_NETWORK:?Set GATEWAY_NETWORK}
-volumes:
-  ledger:

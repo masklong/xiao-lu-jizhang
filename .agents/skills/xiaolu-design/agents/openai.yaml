@@ -1,0 +1,4 @@
+interface:
+  display_name: "小鹿记账 · 视觉与交互设计"
+  short_description: "为小鹿记账设计轻拟物账本、双层玻璃底栏、动态图标与可逆转场"
+  default_prompt: "使用 $xiaolu-design 为小鹿记账设计账本切换界面，说明封面材质、开合动效和减少动态效果时的表现。"

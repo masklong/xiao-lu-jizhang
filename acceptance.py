@@ -38,7 +38,7 @@ def start(db):
     global base
     p = subprocess.Popen([sys.executable, __file__, "--serve"],
                          stdout=subprocess.PIPE, text=True,
-                         env=dict(os.environ, DB_PATH=str(db), LEDGER_CREATE_KEY=""))
+                         env=dict(os.environ, DB_PATH=str(db), LEDGER_REQUIRE_EXISTING="1" if db.exists() else "0"))
     try:
         with p.stdout:
             port = int(p.stdout.readline())
@@ -93,9 +93,17 @@ with tempfile.TemporaryDirectory() as folder:
         assert snapshot["movements"][0]["amount"] == -50
         assert call("GET", "/workspace", a["token"]) == snapshot
         assert call("GET", "/workspace", c["token"])["accounts"] == []
+        credentials = dict(username="个人", password=uuid.uuid4().hex)
+        personal = call("POST", "/register", body=credentials)
+        private_row = call("POST", "/entries", personal["token"], row)
         server.terminate()
         server.wait()
+        # 独立盘挂载到新目录后启动新进程，原账号可登录，旧设备令牌失效。
+        db = db.rename(Path(folder) / "reattached.db")
         server = start(db)
+        signed_in = call("POST", "/login", body=credentials)
+        assert call("GET", "/entries", signed_in["token"]) == [private_row]
+        call("GET", "/entries", personal["token"], reject=(401,))
         assert call("GET", "/workspace", b["token"]) == snapshot
         # 重启后丢失响应的重试只能确认原复制结果，不得复活已删除的预算。
         assert call("POST", "/workspace/budgets/copy", a["token"], copy) == snapshot

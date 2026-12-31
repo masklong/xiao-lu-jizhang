@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小鹿记账 · 体验走查</title>
+<style>
+:root{--ink:#142e22;--green:#0f583a;--muted:#58685f;--paper:#f6f7f3;--yellow:#ffd440}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.75 system-ui,"PingFang SC",sans-serif}
+main,header{width:min(1136px,93%);margin:auto}
+header,.buttons,.label{display:flex;align-items:center;gap:12px}
+header{padding:24px 0;justify-content:space-between}
+.label{font-weight:700;font-size:19px}
+.label img{width:42px;height:42px;border-radius:13px}
+small,.minor{color:var(--muted);font-size:14px}
+a{color:var(--green);text-underline-offset:4px}
+button,select{font:inherit;color:var(--ink);cursor:pointer;border:none;background:white;border-radius:12px;min-height:44px;padding:6px 14px}
+button:hover,select:hover{background:#e6efe7}
+button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid #bf5710;outline-offset:3px}
+button:disabled{opacity:.4;cursor:default}
+button#next{background:var(--green);color:white}
+select{width:100%;font-size:15px;border:1px solid #dbe3db;margin-bottom:20px}
+article{background:#fff;border-radius:26px;padding:30px;display:grid;grid-template-columns:1fr 1.85fr;gap:26px;align-items:center}
+h1,h2,h3,p,figure{margin:0}
+h1{font-size:clamp(24px,2.65vw,34px);letter-spacing:-.04em;line-height:1.35;margin:9px 0 14px}
+h2{font-size:23px;line-height:1.4;margin-bottom:15px}
+h3{font-size:16px}
+article p{margin:5px 0 17px;line-height:1.7}
+mark{background:var(--yellow);color:#103821;padding:3px 9px;border-radius:6px;font-weight:650;font-size:14px}
+#comparison{display:flex;justify-content:center;align-items:center;gap:clamp(10px,2vw,24px)}
+figure{max-width:48%;text-align:center}
+figure:only-child{max-width:90%}
+figcaption{font-size:14px;font-weight:650;margin-bottom:10px}
+figure img{display:block;margin:auto;max-width:100%;max-height: min(69vh,640px);border-radius:18px;outline:1px solid #e5ebe6}
+.buttons{margin-top:22px;flex-wrap:wrap}
+.buttons button{background:#eef2ec;font-size:15px;font-weight:600}
+section{padding:42px 4px 5px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:25px}
+.grid p{margin-top:6px;color:var(--muted);font-size:15px}
+li{margin:8px 0}
+footer{font-size:14px;color:var(--muted);padding:30px 4px 46px}
+@media(max-width:845px){article{grid-template-columns:1fr;padding:20px}.grid{grid-template-columns:1fr 1fr}header{padding:15px 0}.label{font-size:16px}header small{font-size:12px}figure img{border-radius:10px}article p{font-size:15px}#comparison{grid-row:2}.buttons{margin-top:12px}select{margin-bottom:14px}}
+@media(max-width:560px){.grid{grid-template-columns:1fr}article{gap:15px}header small{max-width:100px;text-align:right}main,header{width:94%}article{border-radius:20px;padding:15px}footer{font-size:13px}}
+</style>
+<header>
+ <div class="label"><img alt="" src="走查/图标.png">小鹿记账 · 体验走查</div>
+ <small>iOS · 2026 年 12 月 29 日</small>
+</header>
+<main>
+<article>
+ <div>
+  <select id="steps" aria-label="选择走查画面"></select>
+  <div aria-live="polite">
+   <small id="progress"></small>
+   <h1 id="name"></h1>
+   <mark id="dimension"></mark>
+   <p id="problem"></p>
+   <h3>本轮调整</h3>
+   <p id="change"></p>
+   <h3>核对方法</h3>
+   <p id="check"></p>
+  </div>
+  <div class="buttons"><button id="prev">上一项</button><button id="next">下一项</button></div>
+ </div>
+ <div>
+  <div id="comparison"></div>
+  <p class="minor" id="device" style="text-align:center;margin:16px 0 0"></p>
+ </div>
+</article>
+<section>
+ <h2>六个维度，看同一次记账</h2>
+ <div class="grid">
+ <div><h3>信息架构</h3><p>保留明细、图表、预算和资产四个目的地。加号始终用于录入。主卡只汇总当前账本，家庭资产在独立页面展示。</p></div>
+ <div><h3>用户流程</h3><p>打开记账页直接输入金额，选填账户和备注。取消前保护草稿。图表到明细有明确返回路径，空的收入图表默认补记收入。</p></div>
+ <div><h3>操作效率</h3><p>从逐月翻找扩展到按年选月。日小计跟随结果，减少手工相加。转账方向可以一键互换。新建家庭时按需输入密钥。</p></div>
+ <div><h3>反馈机制</h3><p>已确认写入后显示短提示并更新合计。重复提交受限，超时需先查账。空账本、未同步、无匹配和本期为空分别给出下一步。</p></div>
+ <div><h3>视觉层级</h3><p>以小鹿图标建立墨绿、暖黄和白色的层次。主金额、辅助金额、日期和备注依次减弱。宽度不足时优先让出插画位置。</p></div>
+ <div><h3>组件一致性</h3><p>四个标签共用图标基线。记账和预算使用同套金额栏、分类网格、保存控件。选中态同时使用形状、文字或勾选标志。</p></div>
+ </div>
+</section>
+<section>
+ <h2>做减法的边界</h2>
+ <p>先让人记清一笔、找回一笔。没有账户时只引导添加，缺少第二个账户时收起转账。已归档账本按需展开。更新恢复码移至更多菜单，邀请家人无需先在屏幕显示明文。不把社交、排行、自动扣款或常驻提示带到首页。</p>
+ <p style="margin-top:14px"><a href="100个改进点.md">100 个构想和验收示例</a>　<a href="开源调研.md">20 项开源产品调研</a></p>
+</section>
+<section>
+ <h2>接下来的验证顺序</h2>
+ <ol>
+ <li><b>避免误操作。</b>先验证清单第 24、56、87 项。用两条同分类不同金额的记录，以及被家人归档的账户，检查用户能否在提交前区分影响范围。</li>
+ <li><b>增强可达性。</b>再验证第 36、72 项。用真机 VoiceOver 完成按金额查找、逐日看图和回查明细，记录不能独立完成的动作。</li>
+ <li><b>减少重复劳动。</b>最后用五人可用性走查验证第 23、48 项。仅在复用和查找账户确有耗时时增加长按或搜索入口，保留现有的首次录入路径。</li>
+ </ol>
+</section>
+<section>
+ <h2>外部参考与取舍</h2>
+ <p><a href="https://developer.apple.com/design/human-interface-guidelines/tab-bars">Apple 标签栏</a>与<a href="https://developer.apple.com/design/human-interface-guidelines/sheets">弹层指南</a>用于区分目的地和操作，并保护编辑中的内容。参考 <a href="https://vercel.com/geist/typography">Vercel Geist 的文字层次</a>，让标签、正文、金额各有稳定用途。中文沿用系统字体和动态字号。</p>
+ <p style="margin-top:12px"><a href="https://support.apple.com/zh-cn/118668">Apple 播客</a>把常用入口留在底部，深入操作再展开。<a href="https://apps.apple.com/cn/app/id1488894313">小宇宙</a>支持通过时间标记回到具体片段，小鹿用选中的日期或单笔流水承接这个思路。<a href="https://apps.apple.com/cn/app/id1079718756">鲨鱼记账</a>强调快速录入，我们保留默认分类和金额聚焦，未设定未经实测的秒数承诺。</p>
+</section>
+<details style="margin:28px 0 0"><summary>插画来源与生成记录</summary>
+<p>手机端的读书小鹿由内置 ImageGen 参考项目 AppIcon.png 生成，原应用图标保留。透明插画保存在 <a href="../../ios/App/Assets.xcassets/ReadingDeer.imageset/ReadingDeer.png">ReadingDeer.imageset</a>。以下为生成提示词原文。</p>
+<p lang="en" class="minor">Create one transparent-background, clean flat vector-style mobile illustration asset, square. Use the reference as the exact brand mascot for a Chinese family ledger app. Keep this specific smiling ivory baby deer with two dark evergreen branch antlers, two dark round eyes and little triangular nose, three orange forehead dots and two orange-centered ears. It is slightly tilting its head to the left, happily peeking from behind a dark green OPEN ACCOUNT BOOK with its two cream hooves on top of the pages and an orange bookmark at the right. Add just two small hand-designed four point cream glints and a small pair of fern leaves next to the book for a lively editorial illustration. As if the original app icon character came alive. Keep precise bold cut-paper curves, maximum legibility when reduced to 110 pt, generous graphic shapes. Entire mascot and book visible, fill maximal 94% of the canvas with art. Limited palette of flat solid #084528 green, #FFF5DE warm ivory, #F78231 orange, #489B59 secondary leaf green. No outline except a slim green edge if necessary. Will be placed over a solid golden yellow field in app. Remove the yellow background altogether. Transparent alpha everywhere outside the artwork. NO text, NO letters, no card, no background, no gradient, no 3d, no texture, no shading, no highlights except the two decorative glints, no cast shadows.</p></details>
+<footer>截图由本次隔离测试产生，仅使用虚构数据。对照图保留同型号设备和整屏比例，旧版小屏为系统深色，新版默认浅色。单图展示新状态或没有稳定旧截图的场景。没有逐款安装竞品，也未开展真实家庭访谈。模拟器和代码检查不能代替真机触觉、完整读屏及全部字号组合测试。</footer>
+</main>
+<script>
+const screens = [
+ {
+  "group": "首页",
+  "name": "月度明细",
+  "gap": "视觉层级",
+  "problem": "保留本月支出、收入、结余三项。原来的屋顶和底纹抢走注意力，账本名反而较小。",
+  "change": "账本名移到左上，整张月卡只用品牌黄。日小计与各笔金额在同一侧，底部四个目的地和新增动作各占一列。",
+  "check": "两笔收支分别为 100 和 12.30 元，结余应为 87.70 元。",
+  "pair": true,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "首页",
+  "name": "空账本",
+  "gap": "反馈机制",
+  "problem": "首次进入时，零笔数、三个零金额和空态说明重复表达同一件事。",
+  "change": "空账本不显示空列表标题和筛选器，直接提供记账入口。已有其他月记录时，可前往最近记录月。",
+  "check": "无流水和当月为空要分开处理。未同步时仅提供重试。",
+  "pair": true,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "首页",
+  "name": "快速记账",
+  "gap": "操作效率",
+  "problem": "录入一笔餐饮支出只需填金额，旧界面的多层卡片和波纹挤压了输入区。",
+  "change": "金额、方向和分类合为一块。键盘默认聚焦金额，分类用勾选和颜色共同表示，收键盘键保留可点区域。",
+  "check": "默认不关联账户，收支切换保留金额。",
+  "pair": true,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "首页",
+  "name": "编辑流水",
+  "gap": "用户流程",
+  "problem": "修改与新建容易混淆。退出时也可能丢掉尚未提交的内容。",
+  "change": "编辑页保留原账本、账户、日期与作者归属，危险操作独立放在底部。修改后取消先提示再关闭。",
+  "check": "从餐饮改为交通再删除，核对列表与关联账户余额。",
+  "pair": false,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "首页",
+  "name": "放弃修改确认",
+  "gap": "反馈机制",
+  "problem": "工具栏的系统弹出菜单在 iOS 26 隐藏了取消项，画面只剩放弃操作。",
+  "change": "改用明确的双按钮提示。选择继续编辑时，输入值保持不变。",
+  "check": "填入 18.20 元后取消，再继续编辑并保存。",
+  "pair": false,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "首页",
+  "name": "选择月份",
+  "gap": "操作效率",
+  "problem": "相隔多月时逐月翻找耗时。",
+  "change": "保留左右单月切换，点年月展开四列选月面板。翻年不立即改账本，点月份才生效。",
+  "check": "从前一月打开选月，回到本月后金额仍为 18.20 元。",
+  "pair": false,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "首页",
+  "name": "按金额搜索",
+  "gap": "信息架构",
+  "problem": "只知道金额或付款账户时，原来的分类、备注和记账人检索不够用。",
+  "change": "可按准确金额和账户名查找，并与收入或支出方向组合。每天只合计命中的记录，退出后恢复月度汇总。",
+  "check": "检索 18.20，核对命中数和支出小计。",
+  "pair": false,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "首页",
+  "name": "明细搜索",
+  "gap": "反馈机制",
+  "problem": "旧版零结果给了文字说明，清除条件还要回到输入框。",
+  "change": "固定搜索栏并压缩月卡，键盘弹起时保留换月和清除筛选操作。",
+  "check": "输入无匹配关键词，空提示与上月按钮均可触达。",
+  "pair": true,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "图表与预算",
+  "name": "分类统计",
+  "gap": "视觉层级",
+  "problem": "图表底色、波纹和折线同时出现，类别环图和趋势的阅读顺序不够突出。",
+  "change": "移除装饰线和面积渐变，以单色折线、金额和日期说明选中点。",
+  "check": "总支出和分类合计使用同一批记录。",
+  "pair": true,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "图表与预算",
+  "name": "年度柱状图",
+  "gap": "用户流程",
+  "problem": "原图表点到某月只能看到一个金额。",
+  "change": "选中的月份保留金额，右侧提供对应明细。没有具体正金额选点时可回看本期全部记录。",
+  "check": "日图按单笔、周月按天、年图按月切片。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "图表与预算",
+  "name": "图表选点明细",
+  "gap": "用户流程",
+  "problem": "想知道某个月为什么花了这么多，原来要返回首页再翻月份。",
+  "change": "选点后直接进入月度明细，显示日期范围、笔数和总额。返回后仍保留图表上下文。",
+  "check": "本例 12 月的一笔 27.50 元与年图选点一致。",
+  "pair": false,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "图表与预算",
+  "name": "分析明细",
+  "gap": "组件一致性",
+  "problem": "原分类明细只有日期范围与列表，无法直接核对总额。",
+  "change": "分类入口和趋势入口复用一套明细页，保留同日顺序。",
+  "check": "餐饮支出不混入同名收入。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "图表与预算",
+  "name": "空图表",
+  "gap": "反馈机制",
+  "problem": "没有收入和没有任何记录需要不同引导。",
+  "change": "同方向有历史数据时，可跳转到最近记录。否则从当前方向开始记账。",
+  "check": "空收入页打开编辑器应选中收入分类。",
+  "pair": false,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "图表与预算",
+  "name": "空预算",
+  "gap": "信息架构",
+  "problem": "总限额未设时，已发生支出与空预算挤在同一层。",
+  "change": "先显示真实支出。上期有预算时优先给复制入口，否则突出设置总预算。",
+  "check": "未设置总限额不显示虚构的剩余金额。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "图表与预算",
+  "name": "分类预算编辑",
+  "gap": "组件一致性",
+  "problem": "预算与流水里都要输入金额、选择分类，旧样式存在差异。",
+  "change": "共用金额栏、收键盘键、分类网格、选中标记与保存反馈。",
+  "check": "金额以分提交，收起键盘仍能继续修改。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "图表与预算",
+  "name": "预算管家",
+  "gap": "视觉层级",
+  "problem": "分隔线和装饰纹理横穿主卡，剩余、上限和本期实际花费难以迅速对读。",
+  "change": "先显示剩余或超支，再读进度、已用、总预算和日均可用。分类上限独立统计。",
+  "check": "100 元限额减 27.50 元，剩余 72.50 元。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "账本与资产",
+  "name": "账本管理",
+  "gap": "信息架构",
+  "problem": "归档账本与活跃账本同时展开，历史项目增加日常切换成本。",
+  "change": "当前账本用实色与勾选指示，已归档项目默认收起。整行按钮展开，管理入口始终独立。",
+  "check": "切换只改变本机当前账本，账户仍在家庭共享。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "账本与资产",
+  "name": "新建账本",
+  "gap": "操作效率",
+  "problem": "封面、命名和创建需连贯操作。",
+  "change": "直接选择封面会自动生成建议名称。已手写的名称继续保留，重复名称就地提示。",
+  "check": "旅行封面生成旅行账本，保存后在切换页可见。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "账本与资产",
+  "name": "归档账本",
+  "gap": "操作效率",
+  "problem": "小屏上点归档标题的中间位置可能没有展开列表。",
+  "change": "整行都可触达，显示已归档数量并提示展开状态。点归档账本进入管理，避免直接记入。",
+  "check": "归档后展开可找到旅行账本，主账本重新选中。",
+  "pair": false,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "账本与资产",
+  "name": "空资产",
+  "gap": "信息架构",
+  "problem": "没有账户时仍显示转账、分析、多个零金额，说明被底栏压住。",
+  "change": "只保留添加账户的动作，说明期初余额和关联流水。两个可用账户后再显示转账。",
+  "check": "能通过空页直接添加现金账户。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "账本与资产",
+  "name": "添加信用卡",
+  "gap": "操作效率",
+  "problem": "小屏在录完名称后换到数字键盘，原布局可能看不到金额。",
+  "change": "名称、余额方向和金额移到一组。先选信用卡时，未填写的金额默认按欠款录入。",
+  "check": "输入 80 元后金额不能被键盘挡住。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "账本与资产",
+  "name": "记录转账",
+  "gap": "反馈机制",
+  "problem": "两个菜单上下排，只在保存后才能观察两端变化。",
+  "change": "转出、换向、转入并排呈现。输入金额后显示两端预计余额，隐藏时不生成金额预览。",
+  "check": "对调两次恢复原方向。还款 20 元后现金 480，欠款 60。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "账本与资产",
+  "name": "资产管家",
+  "gap": "视觉层级",
+  "problem": "原来账本切换器、共享标记和资产汇总会让用户混淆账本结余与家庭净资产。",
+  "change": "卡片明确标注所有账本共用，净资产优先，随后是总资产和总负债。操作独立成行。",
+  "check": "还款后净资产仍为 420 元，转账不会计为支出。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "账本与资产",
+  "name": "资产分析",
+  "gap": "信息架构",
+  "problem": "趋势和资产构成在小屏争夺空间。",
+  "change": "保留构成与趋势的清晰分区，隐藏金额时给出明确恢复入口。",
+  "check": "可切至负债构成，核对欠款为 60 元。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "账本与资产",
+  "name": "余额调整",
+  "gap": "用户流程",
+  "problem": "调账有方向错误风险，原余额和新金额应能同时核对。",
+  "change": "原余额、目标方向和增减额相邻。原有并发校验和冲突保护继续生效。",
+  "check": "480 调至 490，只记录 10 元调增。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "账本与资产",
+  "name": "账户变动记录",
+  "gap": "组件一致性",
+  "problem": "原编辑、归档、删除占三行，高频流水被推到屏幕下方。",
+  "change": "管理操作并排，关联历史存在时禁用删除并解释原因。转账及调整保留独立撤销。",
+  "check": "撤销调增后余额回到 480 元。",
+  "pair": true,
+  "device": "iPhone SE · iOS 18.2"
+ },
+ {
+  "group": "家庭与设置",
+  "name": "首次使用",
+  "gap": "信息架构",
+  "problem": "创建家庭时选填密钥占据一整行，看起来像必填项。",
+  "change": "先确认昵称和服务器。需要密钥时展开，明确收到拒绝时也会显示密钥输入。",
+  "check": "无需密钥时可直接提交，收起密钥先清空。",
+  "pair": true,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "家庭与设置",
+  "name": "加入家庭",
+  "gap": "操作效率",
+  "problem": "键盘弹出后，提交按钮落到首屏之外。",
+  "change": "有输入焦点时主操作紧贴键盘上方。切换模式清空访问码，避免带错字段。",
+  "check": "普通成员加入后不显示创建者管理入口。",
+  "pair": true,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "家庭与设置",
+  "name": "换机恢复",
+  "gap": "用户流程",
+  "problem": "恢复设备与普通加入是两种身份操作，后果需要在输入前可见。",
+  "change": "恢复说明拆出独立段落，明确旧设备退出及邀请码失效。",
+  "check": "仅在隔离家庭测试了恢复与旧登录失效。",
+  "pair": true,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "家庭与设置",
+  "name": "隐私与数据",
+  "gap": "视觉层级",
+  "problem": "原说明段落、分割线与渐变相互干扰，手机上一眼只能看到少数主题。",
+  "change": "用语义标题、段距和行距组织内容，保留服务器归属、凭据、注销和备份注意事项。",
+  "check": "阅读权限与注销说明后可回到原表单。",
+  "pair": true,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "家庭与设置",
+  "name": "家庭管理",
+  "gap": "反馈机制",
+  "problem": "管理恢复码和分享邀请码处于相似层级，容易混淆。",
+  "change": "先邀请家人，恢复码更新放到更多操作。两种明文互斥显示，进入后台收起。外观设置仅作用于本机。",
+  "check": "创建者可更新邀请码，普通成员看不到该入口。",
+  "pair": true,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "显示边界",
+  "name": "长金额",
+  "gap": "视觉层级",
+  "problem": "大数值与插画争夺横向空间，过度缩字会影响辨认。",
+  "change": "金额先占足够宽度，空间不足时移去插画并允许把收入、结余分行。",
+  "check": "输入契约允许的最大金额，按分和千位分组核对。",
+  "pair": false,
+  "device": "iPhone 17 · iOS 26.5"
+ },
+ {
+  "group": "显示边界",
+  "name": "深色大字号",
+  "gap": "组件一致性",
+  "problem": "主卡、明细和底栏在大字号下需要同时保留层次。",
+  "change": "深色保留黄底深绿主卡，列表与导航改用深色面。数字采用等宽字形。",
+  "check": "检查大额数值以及返回和记账入口。",
+  "pair": false,
+  "device": "iPhone SE · iOS 18.2"
+ }
+]
+const el = id => document.getElementById(id)
+const select = el('steps')
+const number = i => String(i+1).padStart(2,'0')
+for (const [i,item] of screens.entries()) select.add(new Option(number(i)+'　'+item.group+' / '+item.name, i))
+function page() {
+ const key = Number(location.hash.slice(1))-1
+ const i = Number.isInteger(key) && screens[key] ? key : 0
+ const item=screens[i]
+ select.selectedIndex=i
+ el('progress').textContent='走查 '+number(i)+' / '+screens.length
+ for(const k of ['name','problem','change','check']) el(k).textContent=item[k]
+ el('dimension').textContent=item.gap
+ el('device').textContent=item.device+'　·　点图放大'
+ const gallery=el('comparison')
+ gallery.replaceChildren()
+ for(const version of item.pair ? ['前','后'] : ['后']){
+   const figure=document.createElement('figure')
+   const label=document.createElement('figcaption')
+   label.textContent='改版'+version
+   const a=document.createElement('a')
+   const img=new Image()
+   img.src=a.href='走查/'+number(i)+'-'+version+'.jpg'
+   img.alt=item.name+' · 改版'+version
+   a.target='_blank'
+   a.rel='noopener'
+   a.append(img)
+   figure.append(label,a)
+   gallery.append(figure)
+ }
+ el('prev').disabled=i===0
+ el('next').disabled=i===screens.length-1
+}
+select.onchange=()=>location.hash=number(select.selectedIndex)
+el('prev').onclick=()=>location.hash=number(select.selectedIndex-1)
+el('next').onclick=()=>location.hash=number(select.selectedIndex+1)
+addEventListener('keydown',event=>{
+ if(event.target===select || event.altKey || event.ctrlKey || event.metaKey) return
+ if(event.key==='ArrowLeft') el('prev').click()
+ if(event.key==='ArrowRight') el('next').click()
+})
+addEventListener('hashchange',page)
+page()
+</script>
+</html>

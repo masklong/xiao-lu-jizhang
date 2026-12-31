@@ -1,0 +1,4 @@
+interface:
+  display_name: "小鹿记账 · 液态金额交互"
+  short_description: "用可逆的流体分裂、融合与拖拽，在小鹿记账中展示金额构成和分配"
+  default_prompt: "使用 $xiaolu-liquid 为小鹿记账设计可撤销的金额拆分，兼顾精度、隐私和辅助功能。"

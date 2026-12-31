@@ -39,11 +39,12 @@ final class WelcomeAndBookTests: XCTestCase {
         }
     }
 
-    func testCodeNormalizationPreservesAdministratorKeys() {
+    func testOnlyJoinAndRecoveryUseCodes() {
         let grouped = "ab01-ab01 ab01\nab01 ab01"
         XCTAssertEqual(FamilyAccessInput(grouped, mode: .join).code, invite)
         XCTAssertEqual(FamilyAccessInput(grouped, mode: .recover).hint, "恢复码还差 12 位")
-        XCTAssertEqual(FamilyAccessInput(grouped, mode: .create).code, grouped)
+        XCTAssertTrue(FamilyAccessInput(grouped, mode: .create).code.isEmpty)
+        XCTAssertTrue(FamilyAccessInput(grouped, mode: .personal).code.isEmpty)
         let recovery = String(repeating: "ab01", count: 8)
         XCTAssertEqual(FamilyAccessInput(recovery, mode: .recover).code, recovery.uppercased())
         XCTAssertTrue(FamilyAccessInput(recovery, mode: .join).code.isEmpty)

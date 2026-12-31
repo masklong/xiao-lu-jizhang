@@ -1,8 +1,6 @@
 *
 !backend/
-backend/*
+backend/**
+!backend/requirements.txt
 !backend/server.py
-!backend/ledger.py
-!backend/validation.py
-!backend/workspace.py
-!backend/workspace_schema.py
+!backend/xiaolu/**/*.py

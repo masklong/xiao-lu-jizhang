@@ -3,10 +3,15 @@
 set -eu
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
-export DOMAIN=localhost LEDGER_CREATE_KEY="" COMPOSE_PROJECT_NAME="ledgercheck$(date +%s)$$"
+export DOMAIN=localhost LEDGER_DATA_DIR="$tmp" COMPOSE_PROJECT_NAME="ledgercheck$(date +%s)$$"
 export COMPOSE_FILE="$PWD/compose.yaml:$tmp/test.yaml"
 cat > "$tmp/test.yaml" <<'YAML'
 services:
+  api:
+    volumes: !override
+      - isolated:/data
+    environment:
+      LEDGER_REQUIRE_EXISTING: "0"
   proxy:
     ports: !override
       []
@@ -15,6 +20,7 @@ services:
     volumes:
       - recovery:/data
 volumes:
+  isolated:
   recovery:
 YAML
 cleanup() {
@@ -78,7 +84,7 @@ with open(path, "xb") as f:
     shutil.copyfileobj(sys.stdin.buffer, f)
 db = sqlite3.connect(path)
 assert db.execute("pragma integrity_check").fetchall() == [("ok",)]
-assert db.execute("pragma user_version").fetchone() == (3,)
+assert db.execute("pragma user_version").fetchone() == (8,)
 assert db.execute("select changed_resource from families where workspace_version <> workspace_base").fetchall() == [("budgets",)]
 assert db.execute("select amount, note, author from entries").fetchall() == [(1234, "恢复测试", "测试成员")]
 assert not db.execute("pragma foreign_key_check").fetchall()

@@ -1,6 +1,11 @@
 {$DOMAIN} {
 	handle /api/* {
-		request_body {
+		@excel path_regexp ^/api/(spaces/[0-9a-f-]{36}/)?excel/(preview|import)$
+		request_body @excel {
+			max_size 9MB
+		}
+		@ordinary not path_regexp ^/api/(spaces/[0-9a-f-]{36}/)?excel/(preview|import)$
+		request_body @ordinary {
 			max_size 32KB
 		}
 		reverse_proxy {$LEDGER_UPSTREAM:api:8000}

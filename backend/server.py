@@ -1,7 +1,8 @@
-"""家庭小账 HTTP 服务。在 HTTPS 反向代理后运行。"""
+"""小鹿家庭 HTTP 服务。在 HTTPS 反向代理后运行。"""
 
 import json
 import os
+import re
 import sqlite3
 import sys
 from collections import deque
@@ -11,10 +12,15 @@ from threading import BoundedSemaphore, Lock
 from time import monotonic
 from urllib.parse import urlsplit
 
+# 仓库以 backend.server 导入，容器和直接执行脚本时从同级包加载。
 if __package__:
-    from . import ledger
+    from .xiaolu import database, routes
+    from .xiaolu.ledger import excel
+    from .xiaolu.validation import Failure
 else:
-    import ledger
+    from xiaolu import database, routes
+    from xiaolu.ledger import excel
+    from xiaolu.validation import Failure
 
 
 class LoginLimit:
@@ -31,15 +37,15 @@ class LoginLimit:
             while self.requests and self.requests[0] <= now - 60:
                 self.requests.popleft()
             if len(self.requests) >= self.capacity:
-                raise ledger.Failure(429, "操作频繁，请稍后再试")
+                raise Failure(429, "操作频繁，请稍后再试")
             self.requests.append(now)
 
 
 class LedgerServer(ThreadingHTTPServer):
-    def __init__(self, address, path, create_key):
+    def __init__(self, address, path):
         self.path = path
-        self.create_key = create_key
         self.logins = LoginLimit()
+        self.transfers = BoundedSemaphore(2)
         self.workers = BoundedSemaphore(24)
         super().__init__(address, Handler)
 
@@ -82,30 +88,59 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         lengths = self.headers.get_all("Content-Length", [])
         if len(lengths) != 1 or self.headers.get("Transfer-Encoding"):
-            raise ledger.Failure(400, "请提供请求长度")
+            raise Failure(400, "请提供请求长度")
         size = int(lengths[0])
-        if not 0 < size <= 16384:
-            raise ledger.Failure(413, "请求长度无效")
+        uploading = self.command == "POST" and self.excel_path in ("excel/preview", "excel/import")
+        if not 0 < size <= (excel.MAX_BYTES if uploading else 16384):
+            raise Failure(413, "请求长度无效")
         data = self.rfile.read(size)
         if len(data) != size:
             raise ValueError()
+        if uploading:
+            if self.headers.get_content_type() != excel.MIME:
+                raise Failure(400, "请上传 Excel 文件")
+            return data
         body = json.loads(data.decode("utf-8"))
         if not isinstance(body, dict):
             raise ValueError()
         return body
 
+    def exchange(self, db, path, auth, base, body):
+        # 解析前验证访问权限，解析期间释放数据库事务。实际合并会重新核对身份和版本。
+        if not self.server.transfers.acquire(blocking=False):
+            raise Failure(503, "文件处理繁忙，请稍后重试")
+        try:
+            prefix = path.removesuffix(self.excel_path)
+            if self.command == "GET":
+                snapshot = routes.route(db, "GET", path, auth, {}, None)
+                db.commit()
+                return excel.export(snapshot)
+            routes.route(db, "GET", prefix + "family", auth, {}, None)
+            db.commit()
+            records = excel.load(body)
+            return routes.route(db, "POST", path, auth, records, None, base)
+        finally:
+            self.server.transfers.release()
+
     def handle_api(self):
         status = 200
         try:
             path = urlsplit(self.path).path
-            if self.command == "POST" and path in ("/api/create", "/api/join", "/api/recover"):
+            if self.command == "POST" and path in routes.LOGIN_LIMIT_PATHS:
                 self.server.logins.check()
+            match = re.fullmatch(r"/api/(?:spaces/[0-9a-f-]{36}/)?(excel(?:/preview|/import)?)", path)
+            self.excel_path = match[1] if match else None
             body = self.read_body()
-            with closing(ledger.connect(self.server.path)) as db, db:
-                result = ledger.route(db, self.command, path, self.headers.get("Authorization", ""),
-                                      body, self.headers.get("If-Match"), self.server.create_key,
-                                      self.headers.get("X-Workspace-Version"))
-        except ledger.Failure as exc:
+            auth = self.headers.get("Authorization", "")
+            base = self.headers.get("X-Workspace-Version")
+            with closing(database.connect(self.server.path)) as db, db:
+                if match:
+                    if self.command != ("GET" if self.excel_path == "excel" else "POST"):
+                        raise Failure(404, "接口不存在")
+                    result = self.exchange(db, path, auth, base, body)
+                else:
+                    result = routes.route(db, self.command, path, auth, body, self.headers.get("If-Match"), base)
+        except Failure as exc:
             status, reason = exc.args
             result = {"error": reason}
         except (ValueError, RecursionError):
@@ -115,9 +150,10 @@ class Handler(BaseHTTPRequestHandler):
             status, result = 503, {"error": "数据库暂时不可用"}
         if status != 200:
             print("请求未完成", self.command, status, file=sys.stderr)
-        data = json.dumps(result, ensure_ascii=False).encode()
+        binary = isinstance(result, bytes)
+        data = result if binary else json.dumps(result, ensure_ascii=False).encode()
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", excel.MIME if binary else "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -128,8 +164,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def make_server(host="0.0.0.0", port=8000):
     path = os.getenv("DB_PATH", "ledger.sqlite3")
-    ledger.initialize(path)
-    return LedgerServer((host, port), path, os.getenv("LEDGER_CREATE_KEY", ""))
+    database.initialize(path, create=os.getenv("LEDGER_REQUIRE_EXISTING") != "1")
+    return LedgerServer((host, port), path)
 
 
 if __name__ == "__main__":

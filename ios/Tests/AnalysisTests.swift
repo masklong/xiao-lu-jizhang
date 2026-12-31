@@ -218,4 +218,24 @@ final class AnalysisTests: XCTestCase {
         let summary = CategoryTotal.summarize(entries)
         XCTAssertEqual(summary.categories.map(\.shareText), [">99.9%", "<0.1%"])
     }
+
+    func testExpenseGroupsIncludeDirectHistoryAndKeepChildrenDistinct() throws {
+        let day = "2024-02-29"
+        let period = try XCTUnwrap(ReportPeriod(.month, containing: XCTUnwrap(LedgerDate.date(day))))
+        let old = entry(day, "餐饮", 200)
+        let meal = entry(day, "餐饮 / 其他", 600)
+        let records = [old, meal, entry(day, "购物 / 其他", 200), entry(day, "其他", 900, income: true)]
+        let report = AnalysisReport(entries: records, period: period, expense: true)
+        XCTAssertEqual(report.total, 1000)
+        XCTAssertEqual(report.trend.reduce(Decimal.zero) { $0 + $1.amount }, 1000)
+        let food = try XCTUnwrap(report.categories.first)
+        XCTAssertEqual(food.id, "餐饮")
+        XCTAssertEqual(food.count, 2)
+        XCTAssertEqual(food.share, Decimal(8) / 10)
+        XCTAssertEqual(food.children.map(\.amount), [600, 200])
+        XCTAssertEqual(food.children.first?.share, Decimal(3) / 4)
+        XCTAssertEqual(period.filter(records, expense: true, category: "餐饮"), [old, meal])
+        XCTAssertEqual(period.filter(records, expense: true, category: "餐饮", exact: true), [old])
+        XCTAssertEqual(period.filter(records, expense: true, category: meal.category), [meal])
+    }
 }

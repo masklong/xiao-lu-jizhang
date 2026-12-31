@@ -111,6 +111,21 @@ final class BudgetTests: XCTestCase {
                                                             budget("2024-11", "", 500)], bookID: book, period: month)
         XCTAssertNil(unrelated.previousKey)
     }
+
+    func testParentLimitIncludesHistoryAndDoesNotAddChildLimitsTwice() throws {
+        let period = try XCTUnwrap(ReportPeriod(.month, containing: XCTUnwrap(LedgerDate.date("2024-02-28"))))
+        let records = [entry(100, "餐饮"), entry(300, "餐饮 / 早餐"), entry(50, "购物 / 食品")]
+        let limits = [budget("2024-02", "", 600), budget("2024-02", "餐饮", 500),
+                      budget("2024-02", "餐饮 / 早餐", 300), budget("2024-02", "餐饮 / 午餐", 250),
+                      budget("2024-02", "购物 / 食品", 100)]
+        let summary = BudgetSummary(entries: records, budgets: limits, bookID: book, period: period)
+        XCTAssertEqual(summary.spent, 450)
+        XCTAssertEqual(summary.categoryLimits, 600)
+        XCTAssertNil(summary.limits.excess)
+        XCTAssertEqual(summary.limits.childExcess, ["餐饮": 50])
+        let spent = Dictionary(uniqueKeysWithValues: summary.categories.map { ($0.budget.category, $0.spent) })
+        XCTAssertEqual(spent, ["餐饮": 400, "餐饮 / 早餐": 300, "餐饮 / 午餐": 0, "购物 / 食品": 50])
+    }
 }
 
 // 用独立快照模拟家人先保存、写入丢响应和查账失败，核对请求次数与实际归属。
@@ -118,7 +133,7 @@ final class BudgetTests: XCTestCase {
 final class BudgetRecoveryTests: XCTestCase {
     private let home = LedgerBook(name: "家庭", icon: "house", primary: true, revision: 1)
 
-    private func makeStore(_ budgets: [LedgerBudget], transport: @escaping LedgerHTTP.Transport) throws -> Store {
+    private func makeStore(_ budgets: [LedgerBudget], transport: @escaping SpaceClient.Transport) throws -> Store {
         let session = Session(base: try Session.apiBase("https://ledger.example.test"),
                               token: String(repeating: "t", count: 43), code: String(repeating: "B", count: 20))
         let store = Store(load: { session }, save: { _ in XCTFail() }, transport: transport)

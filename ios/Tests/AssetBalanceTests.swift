@@ -267,7 +267,7 @@ final class AssetMovementRecoveryTests: XCTestCase {
     private let wallet = LedgerAccount(name: "钱包", kind: "cash", opening: 10000, revision: 1)
     private let card = LedgerAccount(name: "卡", kind: "credit", opening: -8000, revision: 1)
 
-    private func makeStore(transport: @escaping LedgerHTTP.Transport) throws -> Store {
+    private func makeStore(transport: @escaping SpaceClient.Transport) throws -> Store {
         let session = Session(base: try Session.apiBase("https://ledger.example.test"),
                               token: String(repeating: "t", count: 43), code: String(repeating: "A", count: 20))
         let store = Store(load: { session }, save: { _ in XCTFail() }, transport: transport)

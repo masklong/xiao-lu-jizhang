@@ -73,13 +73,218 @@ final class LedgerFlowTests: XCTestCase {
         XCTAssertTrue(ready.isEnabled, "首页尚未就绪", file: file, line: line)
     }
 
+    func testPersonalLogin() throws {
+        _ = try launchLocal()
+        let username = "Lin" + UUID().uuidString.prefix(6)
+        let password = String(UUID().uuidString.prefix(10))
+        capture("个人登录")
+        for first in [true, false] {
+            if first { tap("welcome.register") }
+            fill("welcome.username", username)
+            let field = app.secureTextFields["welcome.password"]
+            field.tap()
+            field.typeText(password)
+            XCTAssertTrue(app.buttons["welcome.submit"].isEnabled)
+            tap("welcome.submit")
+            waitForLedger()
+            XCTAssertFalse(app.buttons["session.recovery"].exists)
+            XCTAssertTrue(app.buttons["book.manage"].label.contains("个人账本"))
+            // 新版 iOS 首次登录会询问是否保存密码，不把临时测试账号存入系统。
+            let later = app.buttons.matching(NSPredicate(format: "label IN %@", ["以后", "Not Now"])).firstMatch
+            if later.waitForExistence(timeout: 2) { later.tap() }
+            if first { addEntry("6.30", income: false) }
+            amount("spent", "6.30")
+            tap("book.family")
+            XCTAssertTrue(app.navigationBars["个人设置"].waitForExistence(timeout: 6))
+            XCTAssertFalse(app.buttons["family.invite"].exists)
+            XCTAssertFalse(app.buttons["family.recovery"].exists)
+            tap("family.leave")
+            tap("确认退出")
+        }
+    }
+
+    private func registerPersonal() throws -> URL {
+        let server = try launchLocal()
+        tap("welcome.register")
+        fill("welcome.username", "Test" + UUID().uuidString.prefix(6))
+        let password = app.secureTextFields["welcome.password"]
+        password.tap()
+        password.typeText(String(UUID().uuidString.prefix(12)))
+        tap("welcome.submit")
+        waitForLedger()
+        let later = app.buttons.matching(NSPredicate(format: "label IN %@", ["以后", "Not Now"])).firstMatch
+        if later.waitForExistence(timeout: 2) { later.tap() }
+        return server
+    }
+
+    func testLinkedInvitation() async throws {
+        let server = try registerPersonal()
+        var request = URLRequest(url: server.appendingPathComponent("api/create"))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(["name": "家庭创建人"])
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let access = try JSONDecoder().decode(FamilyInvitation.self, from: data)
+        tap("book.family")
+        tap("space.join")
+        fill("space.name", "Guest")
+        let code = app.secureTextFields["space.code"]
+        code.tap()
+        code.typeText(access.code.lowercased())
+        tap("space.confirm")
+        XCTAssertTrue(app.navigationBars["加入家庭"].waitForNonExistence(timeout: 6))
+        waitForLedger()
+        // 空间切换会重建首页，等旧弹层完全退出后再点击新家庭的入口。
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.buttons["book.manage"].label.contains("家庭账本") && self.app.buttons["book.family"].isHittable
+        }, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+        tap("book.family")
+        XCTAssertTrue(app.staticTexts["家庭创建人"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["family.invite"].exists)
+        tap("space.personal")
+        XCTAssertTrue(app.navigationBars["我的家庭"].waitForNonExistence(timeout: 6))
+        waitForLedger()
+        XCTAssertTrue(app.buttons["book.manage"].label.contains("个人账本"))
+    }
+
+    private struct FamilyInvitation: Decodable {
+        let code: String
+        let recoveryCode: String
+    }
+
+    func testExcelFileDialogs() throws {
+        _ = try registerPersonal()
+        tap("book.family")
+        let link = app.buttons["settings.excel"]
+        if !link.waitForExistence(timeout: 2) || !link.isHittable { app.swipeUp() }
+        tap("settings.excel")
+        capture("导入导出说明")
+        // 仅验证系统文件面板能打开和取消，不向用户的文件位置写入测试数据。
+        for action in ["excel.export", "excel.select"] {
+            tap(action)
+            let panel = app.buttons.matching(NSPredicate(format: "label IN %@",
+                ["取消", "Cancel", "关闭", "Close", "移动", "Move", "存储", "Save", "保存", "打开", "Open"])).firstMatch
+            XCTAssertTrue(panel.waitForExistence(timeout: 8))
+            // 部分系统版本的导出面板只有移动按钮，从顶栏下滑即可取消。
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+            start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.94)))
+            XCTAssertTrue(panel.waitForNonExistence(timeout: 6))
+            XCTAssertTrue(app.buttons[action].isHittable)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+        }
+    }
+
+    func testPersonalSpacesAndSettings() throws {
+        _ = try registerPersonal()
+        tap("book.family")
+        tap("space.create")
+        fill("space.name", "Lin")
+        tap("space.confirm")
+        XCTAssertTrue(app.buttons["session.recovery"].waitForExistence(timeout: 8))
+        waitForLedger()
+        tap("book.family")
+        tap("space.personal")
+        XCTAssertTrue(app.navigationBars["我的家庭"].waitForNonExistence(timeout: 6))
+        waitForLedger()
+        XCTAssertTrue(app.buttons["book.manage"].label.contains("个人账本"))
+        tap("book.family")
+        XCTAssertTrue(app.buttons["space.switch"].waitForExistence(timeout: 6))
+        capture("个人空间")
+        tap("settings.accounts")
+        XCTAssertTrue(app.staticTexts["微信"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["支付宝"].exists)
+        tap("catalog.add")
+        fill("catalog.name", "Card")
+        tap("catalog.save")
+        XCTAssertTrue(app.staticTexts["Card"].waitForExistence(timeout: 6))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tap("settings.categories")
+        tap("catalog.manage.餐饮")
+        tap("添加二级分类")
+        fill("catalog.name", "Lunch")
+        tap("catalog.save")
+        XCTAssertTrue(app.staticTexts["Lunch"].waitForExistence(timeout: 6))
+        capture("两级分类")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tap("settings.excel")
+        XCTAssertTrue(app.buttons["excel.export"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["excel.select"].exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tap("family.done")
+        tap("book.add")
+        tap("category.餐饮 / Lunch")
+        fill("editor.amount", "4.50")
+        tap("editor.save")
+        amount("spent", "4.50")
+        tap("book.family")
+        tap("space.switch")
+        XCTAssertTrue(app.navigationBars["个人设置"].waitForNonExistence(timeout: 6))
+        waitForLedger()
+        amount("spent", "0.00")
+    }
+
+    // 先有一级旧账，再启用二级。核对父级、子级和未细分各自的明细范围。
+    func testCategoryBreakdownAndIcons() throws {
+        try createHome()
+        tap("session.later")
+        addEntry("2.00", income: false)
+        amount("spent", "2.00")
+        tap("book.family")
+        tap("settings.categories")
+        tap("catalog.manage.餐饮")
+        tap("添加二级分类")
+        tap("catalog.icon.cup.and.saucer.fill")
+        XCTAssertTrue(app.buttons["catalog.photo"].exists)
+        capture("分类图标")
+        fill("catalog.name", "Lunch")
+        tap("catalog.save")
+        XCTAssertTrue(app.staticTexts["Lunch"].waitForExistence(timeout: 6))
+        tap("收入")
+        tap("catalog.manage.工资")
+        XCTAssertFalse(app.buttons["添加二级分类"].exists)
+        tap("更换图标")
+        tap("catalog.icon.star.fill")
+        tap("catalog.save")
+        XCTAssertTrue(app.buttons["catalog.save"].waitForNonExistence(timeout: 6))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tap("family.done")
+        tap("book.add")
+        fill("editor.amount", "6.00")
+        XCTAssertFalse(app.buttons["editor.save"].isEnabled)
+        tap("editor.reviewCategory")
+        tap("category.餐饮 / Lunch")
+        tap("editor.save")
+        amount("spent", "8.00")
+        tap("book.stats")
+        amount("analysis.total", "8.00")
+        app.swipeUp()
+        tap("analysis.expand.餐饮")
+        let lunch = app.buttons["liquid.餐饮 / Lunch"]
+        XCTAssertTrue(lunch.waitForExistence(timeout: 4))
+        XCTAssertTrue(lunch.isHittable)
+        capture("支出细分")
+        tap("analysis.expand.餐饮")
+        XCTAssertTrue(lunch.waitForNonExistence(timeout: 4))
+        tap("analysis.expand.餐饮")
+        tap("liquid.餐饮 / Lunch")
+        amount("report.total", "6.00")
+        tap("report.done")
+        for (button, expected) in [("analysis.child.餐饮 / Lunch", "6.00"), ("analysis.direct.餐饮", "2.00"),
+                                   ("analysis.category.餐饮", "8.00")] {
+            tap(button)
+            amount("report.total", expected)
+            tap("report.done")
+        }
+    }
+
     func testHouseholdLedger() throws {
         _ = try launchLocal()
         let server = app.textFields["welcome.server"]
         capture("首次使用")
-        tap("welcome.key.toggle")
-        XCTAssertTrue(app.secureTextFields["welcome.key"].waitForExistence(timeout: 4))
-        tap("welcome.key.toggle")
+        tap("创建家庭")
+        XCTAssertFalse(app.buttons["welcome.key.toggle"].exists)
         XCTAssertFalse(app.secureTextFields["welcome.key"].exists)
         tap("welcome.privacy")
         XCTAssertTrue(app.navigationBars["隐私与数据"].waitForExistence(timeout: 8))
@@ -168,11 +373,6 @@ final class LedgerFlowTests: XCTestCase {
 
     // 一名家长通过 API 创建家庭，另一台设备加入、记账，再切换为创建者恢复测试。
     func testJoinAndRecover() async throws {
-        struct Access: Decodable {
-            let code: String
-            let recoveryCode: String
-        }
-
         let base = try launchLocal()
         var request = URLRequest(url: base.appendingPathComponent("api/create"))
         request.httpMethod = "POST"
@@ -180,7 +380,7 @@ final class LedgerFlowTests: XCTestCase {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        let access = try JSONDecoder().decode(Access.self, from: data)
+        let access = try JSONDecoder().decode(FamilyInvitation.self, from: data)
 
         tap("加入家庭")
         let name = app.textFields["welcome.name"]
@@ -217,7 +417,7 @@ final class LedgerFlowTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 8), .completed)
         tap("family.delete")
         tap("确认注销")
-        XCTAssertTrue(app.textFields["welcome.name"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.textFields["welcome.username"].waitForExistence(timeout: 6))
     }
 
     private func fill(_ identifier: String, _ value: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -229,10 +429,16 @@ final class LedgerFlowTests: XCTestCase {
 
     private func createHome() throws {
         _ = try launchLocal()
+        tap("创建家庭")
         fill("welcome.name", "Lin")
         tap("welcome.submit")
         waitForLedger()
         amount("spent", "0.00")
+    }
+
+    // 每笔流水有单独的展开或拆分按钮。仅统计 entry.<UUID> 对应的编辑入口。
+    private var entryRows: XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "identifier MATCHES %@", #"entry\.[0-9A-Fa-f-]{36}"#))
     }
 
     private func row(_ prefix: String, named text: String) -> XCUIElement {
@@ -266,7 +472,7 @@ final class LedgerFlowTests: XCTestCase {
         fill("editor.amount", "3.20")
         tap("editor.save")
         amount("income", "30.00")
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'entry.'")).count, 2)
+        XCTAssertEqual(entryRows.count, 2)
     }
 
     func testFiltersMonthPickerAndUnsavedDraft() throws {
@@ -348,6 +554,71 @@ final class LedgerFlowTests: XCTestCase {
         target.coordinate(withNormalizedOffset: CGVector(dx: control.exists ? 0.5 : 0.92, dy: 0.5)).tap()
     }
 
+    func testLedgerNavigation() throws {
+        try createHome()
+        tap("session.later")
+        capture("明细底栏")
+        tap("book.stats")
+        let selected = app.buttons["book.stats"]
+        XCTAssertTrue(selected.isSelected)
+        let todo = app.buttons["book.todos"]
+        let ai = app.buttons["book.ai"]
+        XCTAssertEqual(todo.frame.midY, ai.frame.midY, accuracy: 2)
+        XCTAssertGreaterThan(todo.frame.minX, app.buttons["book.assets"].frame.maxX)
+        XCTAssertGreaterThanOrEqual(ai.frame.minX, todo.frame.maxX)
+        tap("book.ai")
+        XCTAssertTrue(app.alerts["功能开发中"].waitForExistence(timeout: 4))
+        tap("知道了")
+        XCTAssertTrue(selected.isSelected)
+        tap("book.todos")
+        tap("todo.close")
+        XCTAssertTrue(selected.isSelected)
+        tap("book.add")
+        tap("editor.cancel")
+        XCTAssertTrue(selected.isSelected)
+        tap("book.budget")
+        tap("book.assets")
+        capture("资产底栏")
+        tap("book.details")
+        XCTAssertTrue(app.buttons["book.details"].isSelected)
+    }
+
+    func testTodoQuarterlyPayment() throws {
+        try createHome()
+        tap("session.later")
+        tap("book.todos")
+        tap("todo.add")
+        tap("todo.repeat")
+        tap("每季度")
+        tapSwitch(app.switches["todo.remind"].firstMatch)
+        tapSwitch(app.switches["todo.record"].firstMatch)
+        fill("todo.title", "停车费")
+        fill("todo.amount", "900")
+        capture("季度待办设置")
+        tap("todo.save")
+        let action = app.buttons["todo.quick"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 8))
+        XCTAssertTrue(action.label.contains("900.00"))
+        capture("待缴停车费")
+        action.tap()
+        XCTAssertTrue(app.buttons["todo.bill"].waitForExistence(timeout: 8))
+        capture("完成并记账")
+        tap("已完成")
+        XCTAssertTrue(app.staticTexts["停车费"].waitForExistence(timeout: 5))
+        tap("周期管理")
+        tap("管理停车费")
+        tap("暂停重复")
+        XCTAssertTrue(app.staticTexts["已暂停"].waitForExistence(timeout: 5))
+        tap("管理停车费")
+        tap("恢复重复")
+        XCTAssertTrue(app.staticTexts["已暂停"].waitForNonExistence(timeout: 5))
+        tap("待处理")
+        XCTAssertTrue(app.buttons["todo.early"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["todo.quick"].exists)
+        tap("todo.close")
+        amount("spent", "900.00")
+    }
+
     func testEntryCorrectionsAndHiddenAmounts() throws {
         try createHome()
         tap("session.later")
@@ -383,20 +654,34 @@ final class LedgerFlowTests: XCTestCase {
         tap("editor.cancel")
         tap("book.family")
         let toggle = app.switches["family.hideAmounts"].firstMatch
-        tapSwitch(toggle)
+        // 创建者有邀请和恢复区，设备设置可能还没进入系统列表的加载范围。
+        func changePrivacy() {
+            XCTAssertTrue(app.buttons["family.done"].waitForExistence(timeout: 6))
+            for _ in 0..<3 {
+                if toggle.exists && toggle.isHittable { break }
+                app.swipeUp()
+            }
+            tapSwitch(toggle)
+        }
+        changePrivacy()
         XCTAssertEqual(toggle.value as? String, "1")
         capture("设备金额隐私")
         tap("family.done")
         XCTAssertTrue(app.staticTexts["book.income"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.staticTexts["book.income"].label.contains("16.05"))
         XCTAssertFalse(row("entry.", named: "奖金").label.contains("16.05"))
+        XCTAssertFalse(app.buttons["book.composition"].exists)
+        let detail = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'entry.detail.'")).firstMatch
+        detail.tap()
+        XCTAssertTrue(app.staticTexts["记账日"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '16.05'")).firstMatch.exists)
         capture("首页金额隐藏")
         app.terminate()
         app.launch()
         waitForLedger()
         XCTAssertEqual(app.staticTexts["book.income"].label, "金额已隐藏")
         tap("book.family")
-        tapSwitch(toggle)
+        changePrivacy()
         tap("family.done")
         amount("income", "16.05")
     }
@@ -408,17 +693,8 @@ final class LedgerFlowTests: XCTestCase {
         server.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
         server.typeText("/probe")
         XCTAssertEqual(server.value as? String, base.absoluteString + "/probe")
+        tap("创建家庭")
         fill("welcome.name", "Test")
-        tap("welcome.submit")
-        let key = app.secureTextFields["welcome.key"]
-        XCTAssertTrue(key.waitForExistence(timeout: 6))
-        XCTAssertTrue(app.staticTexts["welcome.keyIssue"].exists)
-        XCTAssertEqual(app.textFields["welcome.name"].value as? String, "Test")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
-        XCTAssertTrue(key.isHittable)
-        XCTAssertTrue(app.staticTexts["welcome.keyIssue"].isHittable)
-        capture("建家密钥定位")
-        key.typeText("test")
         tap("welcome.submit")
         XCTAssertTrue(app.buttons["book.cancelRead"].waitForExistence(timeout: 5))
         capture("慢读取")
@@ -437,7 +713,7 @@ final class LedgerFlowTests: XCTestCase {
         amount("spent", "7.25")
         XCTAssertFalse(app.buttons["editor.verify"].exists)
         XCTAssertFalse(app.alerts.firstMatch.exists)
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'entry.'")).count, 1)
+        XCTAssertEqual(entryRows.count, 1)
 
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
@@ -455,6 +731,40 @@ final class LedgerFlowTests: XCTestCase {
                                                  object: app.buttons["book.retry"])
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 6), .completed)
         amount("spent", "7.25")
+    }
+
+    // 从自动聚焦直接输入，逐位核对原文，避免金额相同的尾零被格式化丢失。
+    func testAmountTypingAndCorrection() throws {
+        try createHome()
+        tap("session.later")
+        tap("book.add")
+        let field = app.textFields["editor.amount"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        let delete = XCUIKeyboardKey.delete.rawValue
+        field.typeText("1")
+        field.typeText(delete)
+        XCTAssertFalse(app.buttons["editor.save"].isEnabled)
+        XCTAssertFalse(app.staticTexts["editor.amountError"].exists)
+        for (key, expected) in [("6", "6"), ("0", "60"), ("0", "600"), (delete, "60"),
+                                (".", "60."), ("50", "60.50"), ("1", "60.501")] {
+            field.typeText(key)
+            XCTAssertEqual(field.value as? String, expected)
+        }
+        XCTAssertFalse(app.buttons["editor.save"].isEnabled)
+        field.typeText(delete)
+        tap("收起键盘")
+        XCTAssertEqual(field.value as? String, "60.50")
+        tap("editor.save")
+        amount("spent", "60.50")
+
+        tap("book.budget")
+        tap("budget.total")
+        let budget = app.textFields["budget.amount"]
+        XCTAssertTrue(budget.waitForExistence(timeout: 5))
+        budget.typeText("160.50")
+        XCTAssertEqual(budget.value as? String, "160.50")
+        tap("budget.save")
+        amount("budget.remaining", "100.00")
     }
 
     func testConditionalGuidanceWithoutPermanentControls() throws {
@@ -510,6 +820,8 @@ final class LedgerFlowTests: XCTestCase {
         fill("account.opening", "200")
         tap("收起键盘")
         let included = app.switches["account.included"].firstMatch
+        // 小屏上账户类型可能占满首屏，先让表单加载下方的开关行。
+        if !included.exists { app.swipeUp() }
         tapSwitch(included)
         XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
         capture("不计入影响")
@@ -583,6 +895,66 @@ final class LedgerFlowTests: XCTestCase {
         XCTAssertTrue(row("entry.", named: "餐饮").waitForExistence(timeout: 5))
         tap("book.search")
         assertLargeAmount()
+    }
+
+    // 两类日期弹层共享外观。取消保留原周期，回到今天只更新当前查询。
+    func testPeriodSheetsPreserveSelectionOnCancel() throws {
+        try createHome()
+        tap("book.budget")
+        tap("budget.year")
+        tap("budget.previous")
+        let year = app.buttons["budget.current"]
+        let previousYear = year.label
+        tap("budget.current")
+        XCTAssertTrue(app.navigationBars["选择年份"].waitForExistence(timeout: 5))
+        capture("选择年份")
+        tap("取消")
+        XCTAssertEqual(year.label, previousYear)
+        tap("book.stats")
+        tap("analysis.day")
+        let day = app.buttons["analysis.current"]
+        let previousDay = day.label
+        tap("analysis.current")
+        XCTAssertTrue(app.navigationBars["选择日期"].waitForExistence(timeout: 5))
+        capture("选择日期")
+        tap("取消")
+        XCTAssertEqual(day.label, previousDay)
+        tap("analysis.current")
+        tap("periodPicker.today")
+        XCTAssertNotEqual(day.label, previousDay)
+        XCTAssertFalse(app.buttons["analysis.today"].exists)
+    }
+
+    // 翻动封面只切换可用账本。金额应随选中对象恢复，点封面仍可进入管理。
+    func testBookCoverPaging() throws {
+        try createHome()
+        tap("session.later")
+        addEntry("16.80", income: false)
+        amount("spent", "16.80")
+        tap("book.manage")
+        capture("单账本管理")
+        tap("books.add")
+        tap("books.icon.旅行")
+        tap("books.save")
+        let trip = row("books.choose.", named: "旅行账本")
+        XCTAssertTrue(trip.waitForExistence(timeout: 6))
+        trip.tap()
+        amount("spent", "0.00")
+        let travelCover = row("book.cover.", named: "旅行账本")
+        XCTAssertTrue(travelCover.waitForExistence(timeout: 5))
+        travelCover.swipeRight()
+        amount("spent", "16.80")
+        XCTAssertTrue(app.buttons["book.manage"].label.contains("家庭账本"))
+        capture("首页横滑切换")
+        let homeCover = row("book.cover.", named: "家庭账本")
+        homeCover.swipeLeft()
+        amount("spent", "0.00")
+        XCTAssertTrue(app.buttons["book.manage"].label.contains("旅行账本"))
+        travelCover.tap()
+        XCTAssertTrue(trip.waitForExistence(timeout: 5))
+        XCTAssertTrue(trip.isSelected)
+        tap("books.done")
+        amount("spent", "0.00")
     }
 
     func testBookBudgetAndCharts() throws {
