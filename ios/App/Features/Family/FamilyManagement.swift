@@ -49,27 +49,14 @@ struct FamilyManagement: View {
                         }.accessibilityIdentifier("family.inviteScope")
                         ForEach(info.members.filter { !$0.current }) { member in
                             if let grant = info.authorizations?[member.id] {
-                                NavigationLink(member.name + " · " + member.id.suffix(6)) {
+                                NavigationLink("\(member.name) · \(member.id.suffix(6))") {
                                     GrantEditor(profile: profile, member: member, permissions: grant.permissions, admin: grant.admin)
                                 }
                                 .accessibilityIdentifier("family.permissions")
                             }
                         }
                     }
-                    Section {
-                        if let target = info.members.first(where: { $0.id == profile.successor }) {
-                            Text("等待「" + target.name + "」· " + target.id.suffix(6) + " 接受管理权")
-                            Button("取消转移", role: .destructive) { transition = .cancel(target) }
-                        } else {
-                            ForEach(info.members.filter { !$0.owner && info.authorizations?[$0.id]?.linked == true }) { member in
-                                Button("转给「" + member.name + "」· " + member.id.suffix(6)) { transition = .transfer(member) }
-                            }
-                        }
-                    } header: {
-                        Text("转移管理权")
-                    } footer: {
-                        Text("仅可转给关联个人账号的成员。对方接受后获得创建者身份及全部业务权限，你将成为普通成员并保留原有业务权限。原邀请码和管理恢复码失效。")
-                    }
+                    ownershipSection(info)
                 } else if profile.successor == access.id {
                     Section {
                         Button("接受家庭管理权") { transition = .accept }
@@ -102,6 +89,23 @@ struct FamilyManagement: View {
             Button("返回", role: .cancel) {}
         } message: { change in
             Text(change.consequence)
+        }
+    }
+
+    private func ownershipSection(_ info: FamilyInfo) -> some View {
+        Section {
+            if let target = info.members.first(where: { $0.id == profile.successor }) {
+                Text("等待「\(target.name)」· \(target.id.suffix(6)) 接受管理权")
+                Button("取消转移", role: .destructive) { transition = .cancel(target) }
+            } else {
+                ForEach(info.members.filter { !$0.owner && info.authorizations?[$0.id]?.linked == true }) { member in
+                    Button("转给「\(member.name)」· \(member.id.suffix(6))") { transition = .transfer(member) }
+                }
+            }
+        } header: {
+            Text("转移管理权")
+        } footer: {
+            Text("仅可转给关联个人账号的成员。对方接受后获得创建者身份及全部业务权限，你将成为普通成员并保留原有业务权限。原邀请码和管理恢复码失效。")
         }
     }
 
