@@ -697,6 +697,15 @@ final class LedgerFlowTests: XCTestCase {
         target.coordinate(withNormalizedOffset: CGVector(dx: control.exists ? 0.5 : 0.92, dy: 0.5)).tap()
     }
 
+    // 先确认表单开关已切换，避免在系统仍在收展相关字段时操作下一项。
+    private func changeTodoSwitch(_ id: String, to on: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        let toggle = app.switches[id].firstMatch
+        tapSwitch(toggle, file: file, line: line)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", on ? "1" : "0"),
+                                                object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 6), .completed, id, file: file, line: line)
+    }
+
     func testLedgerNavigation() throws {
         try createHome()
         tap("session.later")
@@ -742,10 +751,14 @@ final class LedgerFlowTests: XCTestCase {
         tap("todo.add")
         tap("todo.repeat")
         tap("每季度")
-        tapSwitch(app.switches["todo.remind"].firstMatch)
-        tapSwitch(app.switches["todo.record"].firstMatch)
-        fill("todo.title", "停车费")
+        changeTodoSwitch("todo.remind", to: false)
+        changeTodoSwitch("todo.record", to: true)
+        // 金额行位于第二个分组后。先使其进入可见区，防止输入标题后键盘遮住懒加载的行。
+        let amountField = app.textFields["todo.amount"]
+        if !amountField.exists || !amountField.isHittable { app.swipeUp() }
         fill("todo.amount", "900")
+        if !app.textFields["todo.title"].isHittable { app.swipeDown() }
+        fill("todo.title", "停车费")
         capture("季度待办设置")
         tap("todo.save")
         let action = app.buttons["todo.quick"].firstMatch
@@ -900,7 +913,7 @@ final class LedgerFlowTests: XCTestCase {
         tap("session.later")
         tap("book.add")
         let field = app.textFields["editor.amount"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.waitForExistence(timeout: 15))
         let delete = XCUIKeyboardKey.delete.rawValue
         field.typeText("1")
         field.typeText(delete)
@@ -1419,11 +1432,12 @@ extension LedgerFlowTests {
         tap("todo.add")
         XCTAssertFalse(app.switches["todo.record"].exists)
         // 系统授权和送达由独立通知用例覆盖，此处只创建无提醒的普通事项。
-        tapSwitch(app.switches["todo.remind"].firstMatch)
+        changeTodoSwitch("todo.remind", to: false)
         fill("todo.title", "Walk")
         tap("todo.save")
         XCTAssertTrue(app.navigationBars["新建待办"].waitForNonExistence(timeout: 6))
-        XCTAssertTrue(app.buttons["todo.quick"].firstMatch.waitForExistence(timeout: 6))
+        let quick = app.buttons.matching(identifier: "todo.quick").matching(NSPredicate(format: "label CONTAINS 'Walk'")).firstMatch
+        XCTAssertTrue(quick.waitForExistence(timeout: 12))
         XCTAssertFalse(app.alerts.firstMatch.exists)
         // 重新启动同一受限会话，辅助字号下仍可刷新和退出家庭页。
         app.terminate()

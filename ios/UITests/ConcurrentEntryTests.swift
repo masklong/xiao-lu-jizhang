@@ -285,7 +285,13 @@ final class ConcurrentEntryTests: XCTestCase {
         tap("editor.split")
         let food = app.buttons["split.add.餐饮"]
         XCTAssertTrue(food.waitForExistence(timeout: 6))
-        food.press(forDuration: 0.7, thenDragTo: app.buttons["split.remaining"])
+        let pool = app.buttons["split.remaining"]
+        XCTAssertTrue(food.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertTrue(pool.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        // 从分类图标拖到待分配圆心，留出系统识别拖放目标的时间。
+        let source = food.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32))
+        let target = pool.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        source.press(forDuration: 1, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.5)
         XCTAssertTrue(app.textFields["split.amount.餐饮"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["split.done"].isEnabled)
         tap("split.add.交通")
@@ -585,8 +591,15 @@ extension ConcurrentEntryTests {
         XCTAssertTrue(app.buttons["todo.bill"].waitForExistence(timeout: 6))
         let saved: Workspace = try await request("GET", url, token: owner.token)
         XCTAssertEqual(saved.entries.map(\.amount), [90000])
-        buttons.firstMatch.tap()
-        buttons.firstMatch.tap()
+        // 已完成的行会离场，按事项身份定位，避免第二次点击仍落在同一行。
+        for title in ["儿童保健", "领取体检报告"] {
+            let action = buttons.matching(NSPredicate(format: "label == %@", "完成" + title)).firstMatch
+            XCTAssertTrue(action.waitForExistence(timeout: 6), title)
+            XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: true, timeout: 6), title)
+            XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 6), title)
+            action.tap()
+            XCTAssertTrue(action.waitForNonExistence(timeout: 6), title)
+        }
         XCTAssertTrue(app.buttons["todo.history"].waitForExistence(timeout: 6))
         capture("全部处理完毕")
         tap("todo.month")
