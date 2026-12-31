@@ -103,7 +103,7 @@ struct TodoView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .background(LedgerStyle.paper)
             } else {
-                ScrollViewReader { proxy in
+                EntryListReader { proxy in
                     List {
                         notices
                         if tab == .history { history(proxy) } else { plans }
@@ -304,7 +304,7 @@ struct TodoView: View {
         receipt = command
     }
 
-    @ViewBuilder private func history(_ proxy: ScrollViewProxy) -> some View {
+    @ViewBuilder private func history(_ proxy: EntryListProxy) -> some View {
         if store.displayedTodos.results.isEmpty { empty("暂无完成记录", "完成或跳过的事项会显示在这里。") }
         ForEach(store.displayedTodos.results) { result in
             Section {
@@ -326,7 +326,7 @@ struct TodoView: View {
                 if let id = result.entryId {
                     if let saved = store.snapshot?.entriesByID[id] {
                         EntryRow(entry: saved, account: store.accounts.first { $0.id == saved.accountId }?.displayName,
-                                 hidden: hidden, revealDetail: { proxy.scrollTo(saved.id, anchor: .top) }) { viewEntry(saved) }
+                                 hidden: hidden, list: proxy, edit: { viewEntry(saved) })
                             .id(saved.id)
                     } else { Text("关联账目已删除").foregroundStyle(LedgerStyle.secondary) }
                 }

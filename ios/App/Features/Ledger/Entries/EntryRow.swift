@@ -1,5 +1,45 @@
 import SwiftUI
 
+// List 的实际可滚动高度可能比行内详情的布局晚一轮更新。每个列表只保留最后一次展开请求。
+struct EntryListReader<Content: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var pending: String?
+    let content: (EntryListProxy) -> Content
+
+    var body: some View {
+        ScrollViewReader { reader in
+            let proxy = EntryListProxy(reader: reader, pending: $pending, reduced: reduced)
+            if #available(iOS 18, *) {
+                content(proxy)
+                    .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { old, new in
+                        if new > old, let pending { proxy.reveal(pending) }
+                    }
+            } else {
+                content(proxy)
+            }
+        }
+    }
+}
+
+@MainActor
+struct EntryListProxy {
+    let reader: ScrollViewProxy
+    @Binding var pending: String?
+    let reduced: Bool
+
+    func cancel(_ id: String) {
+        if pending == id { pending = nil }
+    }
+
+    func reveal(_ id: String) {
+        guard pending == id else { return }
+        pending = nil
+        withAnimation(LedgerMotion.change.animation(reduceMotion: reduced)) {
+            reader.scrollTo(id, anchor: .top)
+        }
+    }
+}
+
 // 编辑和展开备注是两个独立操作。短备注只读，长备注才提供展开入口。
 struct EntryRow: View {
     @EnvironmentObject private var store: Store
@@ -12,7 +52,8 @@ struct EntryRow: View {
     var category: String?
     var exact = false
     var detailPrefix = "entry."
-    let revealDetail: () -> Void
+    let list: EntryListProxy
+    var onExpand: () -> Void = {}
     let edit: () -> Void
     @State private var showingParts = false
     @State private var awaitingLayout = false
@@ -77,11 +118,15 @@ struct EntryRow: View {
                     .scaleEffect(awaitingLayout && !reduceMotion ? 0.85 : 1, anchor: .topLeading)
                     .opacity(awaitingLayout && !reduceMotion ? 0 : 1)
                     .onGeometryChange(for: Bool.self) { $0.size.height > 0 } action: { ready in
-                        // 先让 List 接受完整行高，再滚动。重用、刷新或用户回滚到本行时不抢位置。
                         guard ready, showingParts, awaitingLayout else { return }
-                        withAnimation(LedgerMotion.liquid.animation(reduceMotion: reduceMotion)) {
+                        withAnimation(LedgerMotion.liquid.animation(reduceMotion: reduceMotion), completionCriteria: .removed) {
                             awaitingLayout = false
-                            revealDetail()
+                        } completion: {
+                            // iOS 17 没有列表几何回调。详情完成布局后补定位，已处理或取消的请求不会再滚动。
+                            Task { @MainActor in
+                                await Task.yield()
+                                if showingParts { list.reveal(entry.id) }
+                            }
                         }
                     }
             }
@@ -115,9 +160,16 @@ struct EntryRow: View {
         .padding(.vertical, 6)
         .transaction(value: hidden) { $0.disablesAnimations = true; $0.animation = nil }
         .onChange(of: entry.note) { _, _ in expanded = false }
+        .onDisappear { list.cancel(entry.id) }
     }
 
     private func toggleDetail() {
+        if showingParts {
+            list.cancel(entry.id)
+        } else {
+            onExpand()
+            list.pending = entry.id
+        }
         showingParts.toggle()
         awaitingLayout = showingParts
     }

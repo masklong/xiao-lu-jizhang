@@ -274,7 +274,34 @@ final class ConcurrentEntryTests: XCTestCase {
         XCTAssertEqual(saved.movements.map(\.amount), [2000])
     }
 
-    // 用同一组真实快照验证浮层选择、对调和隐私，切换账户本身不能写入流水。
+    // 跳过录入手势，直接检查最后一行连续展开、收起后的真实位置。
+    func testRepeatedSplitDetailAboveToolbar() async throws {
+        let base = try launchLocal()
+        let owner: Access = try await request("POST", base.appendingPathComponent("create"), body: ["name": "家人"])
+        let url = base.appendingPathComponent("workspace")
+        let before: Workspace = try await request("GET", url, token: owner.token)
+        let book = try XCTUnwrap(before.books.first)
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd"
+        let id = UUID().uuidString.lowercased()
+        let parts: [[String: Any]] = [["category": "餐饮", "amount": 6214], ["category": "交通", "amount": 12426]]
+        let body: [String: Any] = ["id": id, "amount": 18640, "kind": "expense", "category": "餐饮",
+                                   "bookId": book.id, "date": format.string(from: Date()), "splits": parts]
+        let _: Workspace = try await request("POST", url.appendingPathComponent("splits"), token: owner.token, body: body)
+        join(owner)
+        for _ in 0..<3 {
+            tap("entry.splits." + id)
+            let share = app.buttons["liquid.交通"]
+            XCTAssertTrue(share.waitForExistence(timeout: 4))
+            XCTAssertTrue(share.isHittable)
+            XCTAssertLessThan(share.frame.maxY, app.buttons["book.add"].frame.minY)
+            tap("entry.splits." + id)
+            XCTAssertTrue(share.waitForNonExistence(timeout: 4))
+        }
+    }
+
+    // 拖放、手动分配、回读金额和报表下钻覆盖同一笔流水。
     func testSplitExpense() async throws {
         let base = try launchLocal()
         let owner: Access = try await request("POST", base.appendingPathComponent("create"), body: ["name": "家人"])

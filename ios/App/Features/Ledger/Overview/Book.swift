@@ -257,7 +257,7 @@ struct Book: View {
     @ViewBuilder private var tabContent: some View {
         switch tab {
         case .details:
-            ScrollViewReader { proxy in ledger(store.monthlySummary(month), proxy: proxy) }
+            EntryListReader { proxy in ledger(store.monthlySummary(month), proxy: proxy) }
         case .analysis: AnalysisView(month: $month) { expense, date in
             startEntry(expense: expense, date: date)
         }
@@ -354,7 +354,7 @@ struct Book: View {
         .background(LedgerStyle.paper.ignoresSafeArea(edges: .top))
     }
 
-    private func ledger(_ summary: LedgerSummary, proxy: ScrollViewProxy) -> some View {
+    private func ledger(_ summary: LedgerSummary, proxy: EntryListProxy) -> some View {
         let accounts = Dictionary(uniqueKeysWithValues: store.accounts.map { ($0.id, $0.displayName) })
         let monthly = summary.days(matching: query, scope: scope, accounts: accounts)
         let expanded = allMonths && !query.trimmed.isEmpty
@@ -402,11 +402,7 @@ struct Book: View {
                 Section {
                     ForEach(day.entries) { entry in
                         EntryRow(entry: entry, account: entry.accountId.flatMap { accounts[$0] }, hidden: hidden,
-                                 revealDetail: {
-                                     // 主动查看整笔时收起回执，让新展开的份额露出底栏。
-                                     receipt = nil
-                                     proxy.scrollTo(entry.id, anchor: .top)
-                                 }) { edit(entry) }
+                                 list: proxy, onExpand: { receipt = nil }) { edit(entry) }
                         .id(entry.id)
                         .disabled(store.busy)
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))

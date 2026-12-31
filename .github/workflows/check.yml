@@ -63,6 +63,7 @@ jobs:
               ./test.sh "$SIMULATOR_ID" "${options[@]}" ;;
             compact)
               ./test.sh "$SIMULATOR_ID" \
+                -only-testing:FamilyLedgerUITests/ConcurrentEntryTests/testRepeatedSplitDetailAboveToolbar \
                 -only-testing:FamilyLedgerUITests/ConcurrentEntryTests/testSplitExpense \
                 -only-testing:FamilyLedgerUITests/LedgerFlowTests/testEntryCorrectionsAndHiddenAmounts \
                 -only-testing:FamilyLedgerUITests/LedgerFlowTests/testNonFinancialFamilyTasks \

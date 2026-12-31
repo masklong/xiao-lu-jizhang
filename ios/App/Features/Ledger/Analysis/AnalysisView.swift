@@ -417,7 +417,7 @@ struct ReportEntries: View {
         let entries = detail.records(in: store.entries)
         let accounts = Dictionary(uniqueKeysWithValues: store.accounts.map { ($0.id, $0.displayName) })
         NavigationStack {
-            ScrollViewReader { proxy in
+            EntryListReader { proxy in
                 reportList(entries, accounts: accounts, proxy: proxy)
             }
             .onChange(of: entries.isEmpty, initial: true) { _, empty in
@@ -447,7 +447,7 @@ struct ReportEntries: View {
         .reportErrors(store)
     }
 
-    private func reportList(_ entries: [Entry], accounts: [String: String], proxy: ScrollViewProxy) -> some View {
+    private func reportList(_ entries: [Entry], accounts: [String: String], proxy: EntryListProxy) -> some View {
         List {
             if entries.isEmpty {
                 if hadRows || detail.entryID != nil {
@@ -469,10 +469,7 @@ struct ReportEntries: View {
                             }
                             EntryRow(entry: item, account: item.accountId.flatMap { accounts[$0] }, hidden: hidden,
                                      category: detail.category, exact: detail.exact, detailPrefix: "report.",
-                                     revealDetail: {
-                                         receipt = nil
-                                         proxy.scrollTo(item.id, anchor: .top)
-                                     }) {
+                                     list: proxy, onExpand: { receipt = nil }) {
                                 edit(item)
                             }
                             .disabled(store.busy)
