@@ -86,21 +86,26 @@ struct MonthlyCard: View {
         .onChange(of: summary.monthKey) { _, _ in enlarged = nil }
         .sheet(item: $enlarged) { amount in
             if !hidden, let book = store.currentBook {
-                VStack(spacing: 20) {
-                    Text(book.name).font(.subheadline).foregroundStyle(LedgerStyle.secondary)
-                    Text(LedgerDate.monthTitle(month) + " · " + amount.id).font(.headline)
-                    Text(LedgerMoney.display(store.monthlySummary(month)[keyPath: amount.field]))
+                ScrollView {
+                    VStack(spacing: 20) {
+                        Text(book.name).font(.subheadline).foregroundStyle(LedgerStyle.secondary)
+                        Text(LedgerDate.monthTitle(month) + " · " + amount.id).font(.headline)
+                        let value = LedgerMoney.display(store.monthlySummary(month)[keyPath: amount.field])
+                        ViewThatFits(in: .horizontal) {
+                            Text(value).fixedSize()
+                            ScrollView(.horizontal) { Text(value).fixedSize() }
+                        }
                         .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .lineLimit(1).minimumScaleFactor(0.5)
                         .textSelection(.enabled)
-                    Button("完成") { enlarged = nil }.ledgerPrimaryButton()
+                        Button("完成") { enlarged = nil }.ledgerPrimaryButton()
+                    }
+                    .multilineTextAlignment(.center)
+                    .padding(24)
+                    .ledgerHero(.blue)
+                    .padding(18)
                 }
-                .multilineTextAlignment(.center)
-                .padding(24)
-                .ledgerHero(.blue)
-                .padding(18)
-                .presentationDetents([.medium, .large])
+                .scrollBounceBehavior(.basedOnSize)
+                .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
                 .ledgerSheet()
             }
         }

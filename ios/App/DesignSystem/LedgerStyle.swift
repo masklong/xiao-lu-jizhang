@@ -59,9 +59,27 @@ struct LedgerMetric: View {
             Text(title).font(.subheadline).foregroundStyle(LedgerStyle.ink.opacity(opacity))
                 .ledgerReplacement(title)
             Text(amount.map(LedgerMoney.display) ?? "••••••")
-                .font(font.monospacedDigit()).ledgerNumber(amount).accessibilityIdentifier(id)
+                .font(font.monospacedDigit()).ledgerNumber(amount)
+                .accessibilityLabel(amount.map(LedgerMoney.display) ?? "金额已隐藏")
+                .accessibilityIdentifier(id)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// 实心勾选不依赖符号调色板的图层顺序。增强对比时使用与主操作相同的黑白色对。
+struct LedgerSelectionMark: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        Image(systemName: "checkmark")
+            .font(.system(size: 10, weight: .heavy))
+            .foregroundStyle(LedgerStyle.onAccent)
+            .frame(width: 16, height: 16)
+            .background(contrast == .increased ? LedgerStyle.accent : LedgerStyle.signal, in: Circle())
+            .overlay(Circle().strokeBorder(LedgerStyle.onAccent, lineWidth: 1))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

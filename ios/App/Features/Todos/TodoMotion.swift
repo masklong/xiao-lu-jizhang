@@ -28,7 +28,7 @@ struct TodoCircle: View {
             if checked {
                 Circle().fill(skipped ? LedgerStyle.secondary : LedgerStyle.mint)
                 Image(systemName: skipped ? "forward.end.fill" : "checkmark")
-                    .font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                    .font(.system(size: 12, weight: .bold)).foregroundStyle(LedgerStyle.onAccent)
             } else {
                 Circle().stroke(LedgerStyle.secondary.opacity(0.65), style: StrokeStyle(lineWidth: 1.5, dash: [3, 2]))
             }
@@ -70,7 +70,7 @@ struct TodoFlightView: View {
                 Circle().fill(flight.skipped ? LedgerStyle.secondary : LedgerStyle.mint)
                     .scaleEffect(min(1, phase * 12))
                 if flight.skipped {
-                    Image(systemName: "forward.end.fill").font(.caption2).foregroundStyle(.white)
+                    Image(systemName: "forward.end.fill").font(.caption2).foregroundStyle(LedgerStyle.onAccent)
                 } else {
                     Path { path in
                         path.move(to: CGPoint(x: 5.5, y: 11))
@@ -78,7 +78,7 @@ struct TodoFlightView: View {
                         path.addLine(to: CGPoint(x: 16.5, y: 7))
                     }
                     .trim(from: 0, to: min(1, max(0, (phase - 0.05) * 5)))
-                    .stroke(.white, style: StrokeStyle(lineWidth: 2.1, lineCap: .round, lineJoin: .round))
+                    .stroke(LedgerStyle.onAccent, style: StrokeStyle(lineWidth: 2.1, lineCap: .round, lineJoin: .round))
                     .opacity(max(0, 1 - 1.7 * t))
                 }
             }

@@ -28,6 +28,7 @@ struct LedgerNavigation: ViewModifier {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var height
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var tab: LedgerTab
     let visible: Bool
     let add: () -> Void
@@ -100,7 +101,6 @@ struct LedgerNavigation: ViewModifier {
         .frame(maxWidth: landscape ? 720 : 500, minHeight: landscape || !store.allows(.write) ? 60 : 118, alignment: .bottom)
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .ledgerPress()
         .ledgerMotion(.change, value: compact)
         .sensoryFeedback(.selection, trigger: tab)
@@ -110,7 +110,7 @@ struct LedgerNavigation: ViewModifier {
         Button(action: add) {
             HStack(spacing: 9) {
                 Image("ReadingDeer").resizable().scaledToFit().frame(width: 33, height: 33)
-                Text("记一笔").font(.body.weight(.semibold)).lineLimit(1)
+                Text("记一笔").font(.body.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.5)
                 Spacer(minLength: 0)
                 Image(systemName: "plus")
                     .font(.system(size: 17, weight: .bold, design: .rounded))
@@ -163,7 +163,7 @@ struct LedgerNavigation: ViewModifier {
                     .foregroundStyle(color, LedgerTone.honey.edge)
                     .font(.system(size: 20, weight: .semibold))
                     .frame(height: 24)
-                if !compact {
+                if !compact && !typeSize.isAccessibilitySize {
                     Text(destination.title).font(.caption.weight(active ? .bold : .medium))
                         .lineLimit(1).minimumScaleFactor(0.8)
                 }
@@ -180,6 +180,7 @@ struct LedgerNavigation: ViewModifier {
             .contentShape(Rectangle())
         }
         .accessibilityLabel(compact ? "展开导航" : destination.title)
+        .accessibilityShowsLargeContentViewer { Label(destination.title, systemImage: destination.symbol) }
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("book." + id)
     }

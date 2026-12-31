@@ -75,7 +75,9 @@ private struct FamilyHome: View {
                     Image(systemName: store.family?.profile?.avatar ?? "house.fill")
                         .font(.largeTitle).frame(width: 90, height: 90)
                         .ledgerDisc(tone: LedgerTone.mint.face, selected: false)
+                        .accessibilityHidden(true)
                     Text(store.family?.profile?.title ?? "我的家庭").font(.title.bold())
+                        .accessibilityAddTraits(.isHeader)
                     Text("当前家庭未开放账目查看权限。").foregroundStyle(LedgerStyle.secondary)
                     if store.allows(.todos) {
                         Button("生活待办", systemImage: "checkmark.square") { route = TodoRoute() }
@@ -83,7 +85,13 @@ private struct FamilyHome: View {
                     }
                     Button("家庭设置", systemImage: "person.2") { settings = true }
                         .frame(minHeight: 44).accessibilityIdentifier("book.family")
-                    Button("刷新权限") { Task { await store.refresh() } }
+                    Button {
+                        Task { await store.refresh() }
+                    } label: {
+                        Text("刷新权限").frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .disabled(store.busy)
+                    .accessibilityIdentifier("family.refreshAccess")
                 }
                 .padding(24)
                 .multilineTextAlignment(.center)

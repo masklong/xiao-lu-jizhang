@@ -37,6 +37,7 @@ extension View {
             .background {
                 if selected, let namespace {
                     LedgerKey(shape: Capsule()).matchedGeometryEffect(id: "selection", in: namespace)
+                        .allowsHitTesting(false)
                 } else if selected {
                     LedgerKey(shape: Capsule())
                 }

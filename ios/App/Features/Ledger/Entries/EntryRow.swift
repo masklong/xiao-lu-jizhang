@@ -12,9 +12,10 @@ struct EntryRow: View {
     var category: String?
     var exact = false
     var detailPrefix = "entry."
-    var revealDetail: (() -> Void)?
+    let revealDetail: () -> Void
     let edit: () -> Void
     @State private var showingParts = false
+    @State private var awaitingLayout = false
 
     private var amount: Int { entry.share(in: category, exact: exact) }
 
@@ -36,6 +37,8 @@ struct EntryRow: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             let sign = entry.expense ? "−" : "+"
                             Text(hidden ? sign + "••••" : sign + LedgerMoney.display(Decimal(amount)))
+                                .accessibilityLabel((entry.expense ? "支出，" : "收入，") +
+                                                    (hidden ? "金额已隐藏" : LedgerMoney.display(Decimal(amount))))
                                 .font(.system(.headline, design: .rounded, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(entry.expense ? LedgerStyle.ink : LedgerStyle.teal)
                                 .lineLimit(1).minimumScaleFactor(0.6).layoutPriority(1)
@@ -71,7 +74,16 @@ struct EntryRow: View {
             }
             if showingParts {
                 detail
-                    .transition(reduceMotion ? .identity : .scale(scale: 0.85, anchor: .topLeading).combined(with: .opacity))
+                    .scaleEffect(awaitingLayout && !reduceMotion ? 0.85 : 1, anchor: .topLeading)
+                    .opacity(awaitingLayout && !reduceMotion ? 0 : 1)
+                    .onGeometryChange(for: Bool.self) { $0.size.height > 0 } action: { ready in
+                        // 先让 List 接受完整行高，再滚动。重用、刷新或用户回滚到本行时不抢位置。
+                        guard ready, showingParts, awaitingLayout else { return }
+                        withAnimation(LedgerMotion.liquid.animation(reduceMotion: reduceMotion)) {
+                            awaitingLayout = false
+                            revealDetail()
+                        }
+                    }
             }
             if !entry.note.isEmpty {
                 ViewThatFits(in: .horizontal) {
@@ -106,15 +118,8 @@ struct EntryRow: View {
     }
 
     private func toggleDetail() {
-        let opening = !showingParts
-        withAnimation(LedgerMotion.liquid.animation(reduceMotion: reduceMotion), completionCriteria: .removed) {
-            showingParts = opening
-        } completion: {
-            // List 更新行高后再定位，避免按折叠时的高度计算滚动范围。
-            if opening && showingParts {
-                withAnimation(LedgerMotion.change.animation(reduceMotion: reduceMotion)) { revealDetail?() }
-            }
-        }
+        showingParts.toggle()
+        awaitingLayout = showingParts
     }
 
     // 从分类明细展开时也保留整笔构成，避免把局部金额当成账户扣款。
@@ -130,14 +135,13 @@ struct EntryRow: View {
                     LiquidCluster(items: items) { _ in if store.canEdit(entry) { edit() } }
                 }
                 ForEach(parts) { part in
-                    LabeledContent(part.category, value: hidden ? "••••" : LedgerMoney.display(Decimal(part.amount)))
+                    LabeledContent(part.category) { detailAmount(part.amount) }
                 }
             } else {
                 LabeledContent("分类", value: entry.category)
             }
             Divider()
-            LabeledContent(entry.expense ? "整笔支出" : "整笔收入",
-                           value: hidden ? "••••" : LedgerMoney.display(Decimal(entry.amount)))
+            LabeledContent(entry.expense ? "整笔支出" : "整笔收入") { detailAmount(entry.amount) }
                 .fontWeight(.semibold)
                 .accessibilityIdentifier(detailPrefix + "whole." + entry.id)
         }
@@ -145,6 +149,11 @@ struct EntryRow: View {
         .padding(12)
         .background(LedgerStyle.paper, in: RoundedRectangle(cornerRadius: 16))
         .padding(.vertical, 6)
+    }
+
+    private func detailAmount(_ cents: Int) -> some View {
+        let value = hidden ? nil : LedgerMoney.display(Decimal(cents))
+        return Text(value ?? "••••").accessibilityLabel(value ?? "金额已隐藏")
     }
 
     private var signedAmount: Double { Double(entry.expense ? -amount : amount) }

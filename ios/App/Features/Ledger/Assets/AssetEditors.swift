@@ -176,13 +176,8 @@ struct AssetAccountEditor: View {
                 AssetKindIcon(kind: kind, selected: selected)
                     .overlay(alignment: .bottomTrailing) {
                         if selected {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.caption.bold())
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(.white, LedgerStyle.signal)
-                                .background(.white, in: Circle())
+                            LedgerSelectionMark()
                                 .transition(.ledgerCheck)
-                                .accessibilityHidden(true)
                         }
                     }
                 Text(AssetKind.appearance(kind).title)

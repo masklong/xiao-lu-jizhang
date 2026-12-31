@@ -74,8 +74,6 @@ struct EntryEditor: View {
                                 metadata.id("links")
                                 if let entry = draft.entry, !blocked, !changed { deleteButton(entry) }
                             }
-                            // 离散变更联动下方字段，键盘和光标仍由系统控制。
-                            .ledgerMotion(.change, value: form.expense)
                             .ledgerMotion(.feedback, value: draft.entry != nil && !blocked && !changed)
                             .disabled(pending != nil)
                             .padding(.horizontal, 18)
@@ -84,6 +82,8 @@ struct EntryEditor: View {
                         .scrollDismissesKeyboard(.interactively)
                         .safeAreaInset(edge: .top, spacing: 0) {
                             VStack(spacing: 0) {
+                                // 方向切换不跟随键盘避让、分类网格增减或滚动偏移移动。
+                                direction
                                 status(invalidLink, categoryIssue: invalidCategory, proxy: proxy).transition(.ledgerReveal)
                             }
                             .ledgerMotion(.feedback, value: verifying)
@@ -148,15 +148,21 @@ struct EntryEditor: View {
         .tint(LedgerStyle.accent)
     }
 
+    private var direction: some View {
+        HStack(spacing: 4) {
+            kindButton(true)
+            kindButton(false)
+        }
+        .padding(3)
+        .ledgerRail()
+        .ledgerMotion(.selection, value: form.expense)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 4)
+        .background(LedgerStyle.paper)
+    }
+
     private func inputPanel(categoryIssue: String?) -> some View {
         VStack(spacing: 12) {
-            HStack(spacing: 4) {
-                kindButton(true)
-                kindButton(false)
-            }
-            .padding(3)
-            .ledgerRail()
-            .ledgerMotion(.selection, value: form.expense)
             let issue = LedgerMoney.inputError(form.amount)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -267,7 +273,7 @@ struct EntryEditor: View {
             Text(isExpense ? "支出" : "收入")
                 .font(.headline.weight(selected ? .bold : .medium))
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Capsule())
+                .contentShape(Rectangle())
         }
         .ledgerPress()
         .ledgerSelection(selected, in: kindSelection)

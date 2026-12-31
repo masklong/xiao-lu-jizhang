@@ -203,7 +203,7 @@ struct TodoEditor: View {
                     Spacer()
                     Text(draft.spec.frequency).foregroundStyle(LedgerStyle.secondary)
                     Image(systemName: "chevron.up.chevron.down").font(.caption)
-                }.frame(minHeight: 38).contentShape(Rectangle())
+                }.frame(minHeight: 44).contentShape(Rectangle())
             }.accessibilityIdentifier("todo.repeat")
             if draft.unit != .once {
                 Stepper("每 \(draft.step) \(draft.unit.name)", value: $draft.step, in: 1...365)

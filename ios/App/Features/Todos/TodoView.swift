@@ -89,28 +89,33 @@ struct TodoView: View {
     @State private var ending: TodoPlan?
     @State private var today = LedgerDate.key(Date())
 
-    var body: some View {
-        NavigationStack {
-            Group {
-                if tab == .pending {
-                    ScrollView {
-                        VStack(spacing: 14) {
-                            notices
-                            TodoBoard(amounts: $amounts, today: today, receipt: $receipt, restoringSkip: restoringSkip,
-                                      detail: { detail = $0 }, showHistory: { tab = .history })
-                        }
-                        .padding(.horizontal, 16).padding(.vertical, 12)
+    private var pages: some View {
+        Group {
+            if tab == .pending {
+                ScrollView {
+                    VStack(spacing: 14) {
+                        notices
+                        TodoBoard(amounts: $amounts, today: today, receipt: $receipt, restoringSkip: restoringSkip,
+                                  detail: { detail = $0 }, showHistory: { tab = .history })
                     }
-                    .scrollDismissesKeyboard(.interactively)
-                    .background(LedgerStyle.paper)
-                } else {
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .background(LedgerStyle.paper)
+            } else {
+                ScrollViewReader { proxy in
                     List {
                         notices
-                        if tab == .history { history } else { plans }
+                        if tab == .history { history(proxy) } else { plans }
                     }
                     .listSectionSpacing(16)
                 }
             }
+        }
+    }
+
+    private var board: some View {
+        pages
             .onChange(of: store.todos.handled) { _, done in
                 amounts = amounts.filter { !done.contains($0.key) }
             }
@@ -132,54 +137,59 @@ struct TodoView: View {
                 LedgerSegments(title: "待办视图", choices: TodoTab.allCases, selection: $tab) { $0.rawValue }
                     .padding(.horizontal, 18).padding(.vertical, 6).background(LedgerStyle.paper)
             }
-            .navigationTitle("生活待办").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }.disabled(store.saving).accessibilityIdentifier("todo.close")
+    }
+
+    var body: some View {
+        NavigationStack {
+            board
+                .navigationTitle("生活待办").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { dismiss() }.disabled(store.saving).accessibilityIdentifier("todo.close")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("月度待办", systemImage: "calendar") { monthOpen = true }
+                            .disabled(store.busy).accessibilityIdentifier("todo.month")
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("新建待办", systemImage: "plus") {
+                            editing = TodoPlan(spec: TodoSpec(minute: 540, advance: 0))
+                        }.disabled(store.busy).accessibilityIdentifier("todo.add")
+                    }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("月度待办", systemImage: "calendar") { monthOpen = true }
-                        .disabled(store.busy).accessibilityIdentifier("todo.month")
+                .interactiveDismissDisabled(store.saving)
+                .onChange(of: tab) { _, value in
+                    if value != .pending { receipt = nil }
                 }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("新建待办", systemImage: "plus") {
-                        editing = TodoPlan(spec: TodoSpec(minute: 540, advance: 0))
-                    }.disabled(store.busy).accessibilityIdentifier("todo.add")
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                    today = LedgerDate.key(Date())
                 }
-            }
-            .interactiveDismissDisabled(store.saving)
-            .onChange(of: tab) { _, value in
-                if value != .pending { receipt = nil }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
-                today = LedgerDate.key(Date())
-            }
-            .sheet(isPresented: $monthOpen) { TodoMonthView() }
-            .confirmationDialog("撤销本次处理？", isPresented: Binding(
-                get: { undoTarget != nil }, set: { if !$0 { undoTarget = nil } }
-            ), titleVisibility: .visible, presenting: undoTarget) { target in
-                if target.entry != nil {
-                    Button("撤销完成并删除账目", role: .destructive) { undo(target, remove: true) }
-                    Button("仅撤销完成，保留账目") { undo(target, remove: false) }
-                } else {
-                    Button("恢复为待处理") { undo(target, remove: false) }
+                .sheet(isPresented: $monthOpen) { TodoMonthView() }
+                .confirmationDialog("撤销本次处理？", isPresented: Binding(
+                    get: { undoTarget != nil }, set: { if !$0 { undoTarget = nil } }
+                ), titleVisibility: .visible, presenting: undoTarget) { target in
+                    if target.entry != nil {
+                        Button("撤销完成并删除账目", role: .destructive) { undo(target, remove: true) }
+                        Button("仅撤销完成，保留账目") { undo(target, remove: false) }
+                    } else {
+                        Button("恢复为待处理") { undo(target, remove: false) }
+                    }
+                } message: { target in
+                    Text(target.explanation(hidden: hidden))
                 }
-            } message: { target in
-                Text(target.explanation(hidden: hidden))
-            }
-            .sheet(item: $detail) { item in TodoDetail(item: item) { receipt = $0 } }
-            .sheet(item: $editing) { plan in TodoEditor(plan: plan, book: store.currentBook?.id ?? "") }
-            .sheet(item: $entry) { draft in
-                EntryEditor(draft: draft, onRemoved: {}) { _, _ in }.reportErrors(store).ledgerSheet()
-            }
-            .confirmationDialog("删除计划和所有未处理事项？", isPresented: showing($removing),
-                                titleVisibility: .visible, presenting: removing) { plan in
-                Button("删除计划", role: .destructive) { manage(plan, .delete) }
-            } message: { _ in Text("保留历史与已记账流水。") }
-            .confirmationDialog("结束重复？", isPresented: showing($ending), presenting: ending) { plan in
-                Button("结束重复", role: .destructive) { manage(plan, .end) }
-            } message: { _ in Text("之后不再生成新事项，已到期的事项仍可处理。") }
-            .reportErrors(store)
+                .sheet(item: $detail) { item in TodoDetail(item: item) { receipt = $0 } }
+                .sheet(item: $editing) { plan in TodoEditor(plan: plan, book: store.currentBook?.id ?? "") }
+                .sheet(item: $entry) { draft in
+                    EntryEditor(draft: draft, onRemoved: {}) { _, _ in }.reportErrors(store).ledgerSheet()
+                }
+                .confirmationDialog("删除计划和所有未处理事项？", isPresented: showing($removing),
+                                    titleVisibility: .visible, presenting: removing) { plan in
+                    Button("删除计划", role: .destructive) { manage(plan, .delete) }
+                } message: { _ in Text("保留历史与已记账流水。") }
+                .confirmationDialog("结束重复？", isPresented: showing($ending), presenting: ending) { plan in
+                    Button("结束重复", role: .destructive) { manage(plan, .end) }
+                } message: { _ in Text("之后不再生成新事项，已到期的事项仍可处理。") }
+                .reportErrors(store)
         }.ledgerSheet()
     }
 
@@ -294,7 +304,7 @@ struct TodoView: View {
         receipt = command
     }
 
-    @ViewBuilder private var history: some View {
+    @ViewBuilder private func history(_ proxy: ScrollViewProxy) -> some View {
         if store.displayedTodos.results.isEmpty { empty("暂无完成记录", "完成或跳过的事项会显示在这里。") }
         ForEach(store.displayedTodos.results) { result in
             Section {
@@ -316,7 +326,8 @@ struct TodoView: View {
                 if let id = result.entryId {
                     if let saved = store.snapshot?.entriesByID[id] {
                         EntryRow(entry: saved, account: store.accounts.first { $0.id == saved.accountId }?.displayName,
-                                 hidden: hidden) { viewEntry(saved) }
+                                 hidden: hidden, revealDetail: { proxy.scrollTo(saved.id, anchor: .top) }) { viewEntry(saved) }
+                            .id(saved.id)
                     } else { Text("关联账目已删除").foregroundStyle(LedgerStyle.secondary) }
                 }
             }

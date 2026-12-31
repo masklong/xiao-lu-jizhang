@@ -417,57 +417,8 @@ struct ReportEntries: View {
         let entries = detail.records(in: store.entries)
         let accounts = Dictionary(uniqueKeysWithValues: store.accounts.map { ($0.id, $0.displayName) })
         NavigationStack {
-            List {
-                if entries.isEmpty {
-                    if hadRows || detail.entryID != nil {
-                        RemovedDetail(identifier: "report.return")
-                            .listRowBackground(Color.clear)
-                    } else {
-                        LedgerEmptyState(symbol: "list.bullet", title: "没有匹配的记录", message: "换个分类或周期再看看。")
-                            .listRowBackground(Color.clear)
-                    }
-                } else {
-                    Section {
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, item in
-                            VStack(alignment: .leading, spacing: 4) {
-                                if detail.period.unit != .day, index == 0 || entries[index - 1].date != item.date {
-                                    Text(LedgerDate.dayTitle(item.date))
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(LedgerStyle.secondary)
-                                        .accessibilityAddTraits(.isHeader)
-                                }
-                                EntryRow(entry: item, account: item.accountId.flatMap { accounts[$0] }, hidden: hidden,
-                                         category: detail.category, exact: detail.exact, detailPrefix: "report.") {
-                                    edit(item)
-                                }
-                                .disabled(store.busy)
-                            }
-                        }
-                        .listRowSeparator(.hidden)
-                    } header: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let book = store.currentBook, store.books.count > 1 {
-                                Label(book.name, systemImage: book.icon).font(.subheadline)
-                            }
-                            Text("\(detail.period.displayTitle) · \(entries.count) 笔").font(.subheadline)
-                                .ledgerNumber(Decimal(entries.count))
-                            let total = hidden ? nil : entries.reduce(Decimal.zero) { $0 + Decimal($1.share(in: detail.category, exact: detail.exact)) }
-                            amountText(total)
-                                .ledgerNumber(total)
-                                .font(.system(.title, design: .rounded, weight: .bold))
-                                .foregroundStyle(LedgerStyle.ink)
-                                .lineLimit(1).minimumScaleFactor(0.5)
-                                .accessibilityIdentifier("report.total")
-                        }
-                        .textCase(nil)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16)
-                        .ledgerHero(.blue, raised: false)
-                        .accessibilityElement(children: .contain)
-                        .padding(.bottom, 8)
-                    }
-                    .listRowBackground(LedgerRowBackground())
-                }
+            ScrollViewReader { proxy in
+                reportList(entries, accounts: accounts, proxy: proxy)
             }
             .onChange(of: entries.isEmpty, initial: true) { _, empty in
                 if !empty { hadRows = true }
@@ -494,6 +445,66 @@ struct ReportEntries: View {
             LedgerConfirmation(receipt: $receipt, identifier: "report.saved")
         }
         .reportErrors(store)
+    }
+
+    private func reportList(_ entries: [Entry], accounts: [String: String], proxy: ScrollViewProxy) -> some View {
+        List {
+            if entries.isEmpty {
+                if hadRows || detail.entryID != nil {
+                    RemovedDetail(identifier: "report.return")
+                        .listRowBackground(Color.clear)
+                } else {
+                    LedgerEmptyState(symbol: "list.bullet", title: "没有匹配的记录", message: "换个分类或周期再看看。")
+                        .listRowBackground(Color.clear)
+                }
+            } else {
+                Section {
+                    ForEach(Array(entries.enumerated()), id: \.element.id) { index, item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            if detail.period.unit != .day, index == 0 || entries[index - 1].date != item.date {
+                                Text(LedgerDate.dayTitle(item.date))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(LedgerStyle.secondary)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            EntryRow(entry: item, account: item.accountId.flatMap { accounts[$0] }, hidden: hidden,
+                                     category: detail.category, exact: detail.exact, detailPrefix: "report.",
+                                     revealDetail: {
+                                         receipt = nil
+                                         proxy.scrollTo(item.id, anchor: .top)
+                                     }) {
+                                edit(item)
+                            }
+                            .disabled(store.busy)
+                        }
+                        .id(item.id)
+                    }
+                    .listRowSeparator(.hidden)
+                } header: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let book = store.currentBook, store.books.count > 1 {
+                            Label(book.name, systemImage: book.icon).font(.subheadline)
+                        }
+                        Text("\(detail.period.displayTitle) · \(entries.count) 笔").font(.subheadline)
+                            .ledgerNumber(Decimal(entries.count))
+                        let total = hidden ? nil : entries.reduce(Decimal.zero) { $0 + Decimal($1.share(in: detail.category, exact: detail.exact)) }
+                        amountText(total)
+                            .ledgerNumber(total)
+                            .font(.system(.title, design: .rounded, weight: .bold))
+                            .foregroundStyle(LedgerStyle.ink)
+                            .lineLimit(1).minimumScaleFactor(0.5)
+                            .accessibilityIdentifier("report.total")
+                    }
+                    .textCase(nil)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .ledgerHero(.blue, raised: false)
+                    .accessibilityElement(children: .contain)
+                    .padding(.bottom, 8)
+                }
+                .listRowBackground(LedgerRowBackground())
+            }
+        }
     }
 
     private func amountText(_ amount: Decimal?) -> some View {

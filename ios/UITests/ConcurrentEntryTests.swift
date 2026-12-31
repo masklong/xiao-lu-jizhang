@@ -323,6 +323,13 @@ final class ConcurrentEntryTests: XCTestCase {
         tap("analysis.category.交通")
         XCTAssertTrue(app.staticTexts["report.total"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["report.total"].label.contains("124.26"))
+        tap("report.splits." + record.id)
+        let reportShare = app.buttons["liquid.交通"]
+        XCTAssertTrue(reportShare.waitForExistence(timeout: 4))
+        XCTAssertTrue(reportShare.isHittable)
+        XCTAssertTrue(reportShare.label.contains("124.26"))
+        capture("报表展开整笔构成")
+        tap("report.splits." + record.id)
         tap("entry." + record.id)
         XCTAssertTrue(app.buttons["editor.split"].waitForExistence(timeout: 6))
         XCTAssertEqual(app.textFields["editor.amount"].value as? String, "186.40")

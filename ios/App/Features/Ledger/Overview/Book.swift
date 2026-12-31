@@ -291,7 +291,8 @@ struct Book: View {
                 if tab != .details || store.currentBook == nil {
                     Text(store.hasLoadedEntries ? tab.title : "小鹿记账")
                         .ledgerReplacement(tab)
-                        .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        .font(typeSize.isAccessibilitySize ? .headline : .largeTitle.bold())
+                        .lineLimit(1).minimumScaleFactor(0.7).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                 }
                 if tab != .assets, let book = store.currentBook {
@@ -303,7 +304,7 @@ struct Book: View {
                                     .font(.system(size: tab == .details ? 16 : 14, weight: .semibold))
                                     .foregroundStyle(LedgerStyle.accent)
                             }
-                            Text(book.name).font(tab == .details ? .title.bold() : .subheadline.weight(.semibold))
+                            Text(book.name).font(tab == .details && !typeSize.isAccessibilitySize ? .title.bold() : .subheadline.weight(.semibold))
                                 .ledgerReplacement(book.name)
                                 .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.72)
                             Image(systemName: "chevron.down").font(.caption2.bold())
@@ -347,7 +348,6 @@ struct Book: View {
         .ledgerMotion(.feedback, value: searching)
         .ledgerMotion(.feedback, value: store.slowOperation)
         .font(.body.weight(.medium))
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .disabled(store.busy && !searching)
         .padding(.horizontal, 18)
         .padding(.vertical, 8)
@@ -523,10 +523,12 @@ struct Book: View {
         if day.spent > 0 {
             Text(hidden ? "支 ••••" : "支 " + LedgerMoney.display(day.spent))
                 .ledgerNumber(hidden ? nil : day.spent)
+                .accessibilityLabel(hidden ? "支出，金额已隐藏" : "支出，" + LedgerMoney.display(day.spent))
         }
         if day.income > 0 {
             Text(hidden ? "收 ••••" : "收 " + LedgerMoney.display(day.income))
                 .ledgerNumber(hidden ? nil : day.income)
+                .accessibilityLabel(hidden ? "收入，金额已隐藏" : "收入，" + LedgerMoney.display(day.income))
         }
     }
 

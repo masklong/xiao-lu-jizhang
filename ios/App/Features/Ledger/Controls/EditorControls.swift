@@ -142,11 +142,7 @@ struct EditorCategoryGrid: View {
                             .entryAnchor(.category(name))
                             .overlay(alignment: .bottomTrailing) {
                                 if selected {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .symbolRenderingMode(.palette)
-                                        .foregroundStyle(.white, LedgerStyle.signal)
-                                        .background(.white, in: Circle())
+                                    LedgerSelectionMark()
                                         .offset(x: 2, y: 1)
                                         .transition(.ledgerCheck)
                                 }

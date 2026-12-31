@@ -115,3 +115,23 @@ final class SpaceTests: XCTestCase {
         }
     }
 }
+
+extension SpaceTests {
+    func testFamilyActionsDistinguishMembersAndDescribeConsequences() {
+        let labels = FamilyProfile.avatars.map { FamilyManagement.avatarName($0) }
+        XCTAssertEqual(Set(labels).count, FamilyProfile.avatars.count)
+        XCTAssertFalse(labels.contains("家庭头像"))
+        let target = Member(id: UUID().uuidString, name: "小雨", owner: false, current: false)
+        let send = FamilyManagement.OwnershipChange.transfer(target)
+        let cancel = FamilyManagement.OwnershipChange.cancel(target)
+        let accept = FamilyManagement.OwnershipChange.accept
+        for action in [send, cancel] {
+            XCTAssertTrue(action.title.contains(target.name))
+            XCTAssertTrue(action.title.contains(String(target.id.suffix(6))))
+        }
+        XCTAssertEqual(Set([send.button, cancel.button, accept.button]).count, 3)
+        XCTAssertTrue(send.consequence.contains("普通成员"))
+        XCTAssertTrue(accept.consequence.contains("管理恢复码将失效"))
+        XCTAssertTrue(cancel.consequence.contains("仍是家庭创建者"))
+    }
+}

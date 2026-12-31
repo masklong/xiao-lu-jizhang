@@ -779,12 +779,20 @@ final class LedgerFlowTests: XCTestCase {
         tap("editor.today")
         fill("editor.amount", "16.05")
         tap("category.交通")
+        let income = app.buttons["editor.income"]
+        let position = income.frame.midY
         tap("editor.income")
+        XCTAssertTrue(income.isSelected)
         tap("category.奖金")
         tap("editor.expense")
+        XCTAssertTrue(app.buttons["editor.expense"].isSelected)
         XCTAssertTrue(app.buttons["category.交通"].isSelected)
+        XCTAssertTrue(income.isHittable)
+        XCTAssertEqual(income.frame.midY, position, accuracy: 1)
         tap("editor.income")
+        XCTAssertTrue(income.isSelected)
         XCTAssertTrue(app.buttons["category.奖金"].isSelected)
+        XCTAssertEqual(app.textFields["editor.amount"].value as? String, "16.05")
         tap("收起键盘")
         let note = app.descendants(matching: .any)["editor.note"].firstMatch
         note.tap()
@@ -822,6 +830,7 @@ final class LedgerFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["book.income"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.staticTexts["book.income"].label.contains("16.05"))
         XCTAssertFalse(row("entry.", named: "奖金").label.contains("16.05"))
+        XCTAssertTrue(row("entry.", named: "奖金").label.contains("金额已隐藏"))
         XCTAssertFalse(app.buttons["book.composition"].exists)
         let detail = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'entry.detail.'")).firstMatch
         detail.tap()
@@ -1416,6 +1425,20 @@ extension LedgerFlowTests {
         XCTAssertTrue(app.navigationBars["新建待办"].waitForNonExistence(timeout: 6))
         XCTAssertTrue(app.buttons["todo.quick"].firstMatch.waitForExistence(timeout: 6))
         XCTAssertFalse(app.alerts.firstMatch.exists)
+        // 重新启动同一受限会话，辅助字号下仍可刷新和退出家庭页。
+        app.terminate()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let refresh = app.buttons["family.refreshAccess"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 10))
+        if !refresh.isHittable { app.swipeUp() }
+        XCTAssertTrue(refresh.isHittable)
+        XCTAssertGreaterThanOrEqual(refresh.frame.height, 44)
+        refresh.tap()
+        XCTAssertFalse(app.buttons["book.add"].exists)
+        tap("book.family")
+        XCTAssertTrue(app.buttons["family.done"].waitForExistence(timeout: 8))
+        tap("family.done")
     }
 }
 
@@ -1432,6 +1455,8 @@ extension LedgerFlowTests {
         tap("family.manage")
         let title = app.textFields["profile.title"]
         XCTAssertTrue(title.waitForExistence(timeout: 6))
+        tap("profile.avatar")
+        tap("树叶")
         title.tap()
         title.typeText("Sun")
         tap("profile.save")
