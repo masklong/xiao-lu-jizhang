@@ -422,9 +422,8 @@ struct TodoNavigation: ViewModifier {
 
     private var available: String? {
         guard phase == .active, !store.busy, !blocked, route == nil,
-              let id = reminders.destination, let space = store.reminderSpace else { return nil }
-        // 上次打开的云端空间断网时，本机提醒仍可直接进入独立账本。
-        return store.hasLoadedEntries || store.todoState.standalone != nil || !id.hasPrefix("todo/" + space + "/") ? id : nil
+              let id = reminders.destination, store.canRouteReminder(id) else { return nil }
+        return id
     }
 
     private func open(_ id: String) {

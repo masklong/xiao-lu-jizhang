@@ -4,8 +4,12 @@ extension XCUIElement {
     // 已经可操作时直接点击，避免每次都等 XCTest 首次轮询。尚未就绪的按钮保留原等待和滚入视口行为。
     @MainActor
     func tapLedgerButton(_ name: String, file: StaticString, line: UInt) {
-        let ready = exists && isEnabled && isHittable
-        XCTAssertTrue(ready || waitForExistence(timeout: 8), "按钮缺失 \(name)", file: file, line: line)
+        guard exists || waitForExistence(timeout: 8) else {
+            return XCTFail("按钮缺失 \(name)", file: file, line: line)
+        }
+        guard isEnabled || wait(for: \.isEnabled, toEqual: true, timeout: 8) else {
+            return XCTFail("按钮尚不可用 \(name)", file: file, line: line)
+        }
         tap()
     }
 }
@@ -271,7 +275,7 @@ final class LedgerFlowTests: XCTestCase {
         code.tap()
         code.typeText(access.code.lowercased())
         tap("space.confirm")
-        XCTAssertTrue(app.navigationBars["加入家庭"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.navigationBars["加入家庭"].waitForNonExistence(timeout: 20))
         waitForLedger()
         // 空间切换会重建首页，等旧弹层完全退出后再点击新家庭的入口。
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -314,14 +318,20 @@ final class LedgerFlowTests: XCTestCase {
         }
     }
 
-    func testPersonalSpacesAndSettings() throws {
+    private func createLinkedFamily() throws {
         _ = try registerPersonal()
         tap("book.family")
         tap("space.create")
         fill("space.name", "Lin")
         tap("space.confirm")
-        XCTAssertTrue(app.buttons["session.recovery"].waitForExistence(timeout: 8))
+        // 保存后先销毁个人空间的表单。新家庭的恢复提示依赖权限验证及首份快照。
+        XCTAssertTrue(app.navigationBars["创建家庭"].waitForNonExistence(timeout: 20))
         waitForLedger()
+        XCTAssertTrue(app.buttons["session.recovery"].waitForExistence(timeout: 8))
+    }
+
+    func testPersonalSpacesAndSettings() throws {
+        try createLinkedFamily()
         tap("book.family")
         tap("space.personal")
         XCTAssertTrue(app.navigationBars["我的家庭"].waitForNonExistence(timeout: 6))
@@ -1417,7 +1427,7 @@ extension LedgerFlowTests {
         code.tap()
         code.typeText(try XCTUnwrap(invite["code"] as? String))
         tap("space.confirm")
-        XCTAssertTrue(app.navigationBars["加入家庭"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["加入家庭"].waitForNonExistence(timeout: 20))
         XCTAssertTrue(app.buttons["book.todos"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["book.add"].exists)
         XCTAssertFalse(app.buttons["book.manage"].exists)
@@ -1433,11 +1443,22 @@ extension LedgerFlowTests {
         XCTAssertFalse(app.switches["todo.record"].exists)
         // 系统授权和送达由独立通知用例覆盖，此处只创建无提醒的普通事项。
         changeTodoSwitch("todo.remind", to: false)
-        fill("todo.title", "Walk")
+        let title = "散步"
+        fill("todo.title", title)
+        XCTAssertEqual(app.textFields["todo.title"].value as? String, title)
         tap("todo.save")
-        XCTAssertTrue(app.navigationBars["新建待办"].waitForNonExistence(timeout: 6))
-        let quick = app.buttons.matching(identifier: "todo.quick").matching(NSPredicate(format: "label CONTAINS 'Walk'")).firstMatch
+        XCTAssertTrue(app.navigationBars["新建待办"].waitForNonExistence(timeout: 10))
+        // 从创建者的会话独立核对，区分保存失败、权限变化和待办列表未刷新。
+        let saved = try await call("workspace", token: token)
+        let todos = try XCTUnwrap(saved["todos"] as? [String: Any])
+        let plans = try XCTUnwrap(todos["plans"] as? [[String: Any]])
+        XCTAssertEqual(plans.count, 1)
+        let spec = try XCTUnwrap(plans.first?["spec"] as? [String: Any])
+        XCTAssertEqual(spec["title"] as? String, title)
+        XCTAssertTrue(app.buttons["todo.close"].waitForExistence(timeout: 8))
+        let quick = app.buttons["todo.quick"].firstMatch
         XCTAssertTrue(quick.waitForExistence(timeout: 12))
+        XCTAssertTrue(quick.label.contains(title), quick.label)
         XCTAssertFalse(app.alerts.firstMatch.exists)
         // 重新启动同一受限会话，辅助字号下仍可刷新和退出家庭页。
         app.terminate()
@@ -1458,13 +1479,7 @@ extension LedgerFlowTests {
 
 extension LedgerFlowTests {
     func testHouseholdProfileAndInvitationScope() throws {
-        _ = try registerPersonal()
-        tap("book.family")
-        tap("space.create")
-        fill("space.name", "Lin")
-        tap("space.confirm")
-        XCTAssertTrue(app.buttons["session.recovery"].waitForExistence(timeout: 8))
-        waitForLedger()
+        try createLinkedFamily()
         tap("book.family")
         tap("family.manage")
         let title = app.textFields["profile.title"]

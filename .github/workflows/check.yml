@@ -71,12 +71,16 @@ jobs:
       - name: Verify unsigned iPhone release and Core isolation
         if: matrix.suite == 'core' && !cancelled()
         run: ./verify-release.sh
-      - name: Verify background delivery and the local notification queue
+      - name: Verify background delivery after access expires
         if: matrix.suite == 'compact' && !cancelled()
         run: |
           export PYTHON="$(command -v python)"
           TEST_RUNNER_LEDGER_LIVE_REMINDER_TEST=background ./test.sh "$SIMULATOR_ID" \
             -only-testing:FamilyLedgerUITests/ConcurrentEntryTests/testLiveTodoReminder
+      - name: Verify the local notification queue
+        if: matrix.suite == 'compact' && !cancelled()
+        run: |
+          export PYTHON="$(command -v python)"
           TEST_RUNNER_LEDGER_LIVE_REMINDER_TEST=queues ./test.sh "$SIMULATOR_ID" \
             -only-testing:FamilyLedgerTests/LocalLedgerTests/testLocalNotificationSurvivesCloudLogout
       - name: Verify cold launch from a local notification

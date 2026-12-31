@@ -523,7 +523,9 @@ extension ConcurrentEntryTests {
         try XCTSkipIf(mode == "cold" && session == nil, "请先向临时模拟器注入独立测试会话")
         let base = try launchLocal(session: session ?? UUID())
         let owner: Access = try await request("POST", base.appendingPathComponent("create"), body: ["name": "家人"])
-        let fire = Date().addingTimeInterval(98)
+        // 触发时间只精确到分钟。给后台场景留足时间跨过 60 秒权限窗口，冷启动独立验证。
+        let delay: TimeInterval = mode == "background" ? 165 : 120
+        let fire = Date().addingTimeInterval(delay)
         let format = DateFormatter()
         format.dateFormat = "yyyy-MM-dd"
         let minute = Calendar.current.component(.hour, from: fire) * 60 + Calendar.current.component(.minute, from: fire)
@@ -546,9 +548,10 @@ extension ConcurrentEntryTests {
         XCUIDevice.shared.press(.home)
         if mode == "cold" { app.terminate() }
         let banner = spring.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '宝宝保健'")).firstMatch
-        XCTAssertTrue(banner.waitForExistence(timeout: 106))
+        XCTAssertTrue(banner.waitForExistence(timeout: delay + 8))
         banner.tap()
-        XCTAssertTrue(app.buttons["todo.complete"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(app.buttons["todo.complete"].waitForExistence(timeout: 15))
         capture("通知进入详情")
         tap("todo.complete")
         XCTAssertTrue(app.buttons["book.todos"].waitForExistence(timeout: 6))

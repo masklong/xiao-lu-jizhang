@@ -346,11 +346,22 @@ final class Store: ObservableObject {
         if family != info { family = info }
     }
 
+    private func accessExpired(at now: ContinuousClock.Instant) -> Bool {
+        guard !isLocal, family?.access != nil, let verifiedAt else { return false }
+        return now - verifiedAt >= .seconds(60)
+    }
+
+    // 回前台时通知回调可能先于 SpaceHome 的授权检查。旧页面不能消费新页面还要用的目标。
+    func canRouteReminder(_ id: String, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let space = reminderSpace else { return false }
+        // 跨空间仍交给 followReminder 验证，云端断网时也能打开本机通知。
+        if !id.hasPrefix("todo/" + space + "/") { return true }
+        return !accessExpired(at: now) && (hasLoadedEntries || todoState.standalone != nil)
+    }
+
     // 断网或长时间挂起时，不让过期的云端授权一直维持可见快照。
     func expireAccessIfNeeded(now: ContinuousClock.Instant = .now) {
-        guard !isLocal, family?.access != nil, let verifiedAt,
-              now - verifiedAt >= .seconds(60) else { return }
-        invalidateAuthorization()
+        if accessExpired(at: now) { invalidateAuthorization() }
     }
 
     // 已发出的读取可能比撤权更晚抵达。后台解码完成后再次验证，再允许发布。
